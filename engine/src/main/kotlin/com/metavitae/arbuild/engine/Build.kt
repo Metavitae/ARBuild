@@ -15,6 +15,7 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     BEAM5("Beam 5", 5, 1, 1f),
     BEAM9("Beam 9", 9, 1, 1f),
     PLATE("Plate", 5, 3, 0.55f),     // a flanged deck plate, 5 x 3 holes, always lies flat
+    WHEEL("Wheel", 3, 3, 0.45f),     // a rubber-tyred wheel, 3 holes across, 1 thick; [Piece.axis] is its axle line
     BASE("Base", Build.N, Build.N, 0.6f);
 
     val flatOnly get() = this == PLATE || this == BASE
@@ -23,6 +24,7 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
 class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val axis: Axis) {
     /** size in cells along x, y, z */
     val size: IntArray = when {
+        kind == Kind.WHEEL -> when (axis) { Axis.X -> intArrayOf(1, 3, 3); Axis.Z -> intArrayOf(3, 3, 1); Axis.Y -> intArrayOf(3, 1, 3) }
         kind.flatOnly -> if (axis == Axis.Z) intArrayOf(kind.wid, 1, kind.len) else intArrayOf(kind.len, 1, kind.wid)
         else -> intArrayOf(if (axis == Axis.X) kind.len else 1, if (axis == Axis.Y) kind.len else 1, if (axis == Axis.Z) kind.len else 1)
     }
@@ -37,6 +39,8 @@ class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val
     /** centre in cell units */
     fun centre() = floatArrayOf(x + size[0] / 2f, y + size[1] / 2f, z + size[2] / 2f)
     val top get() = y + size[1]
+    /** a wheel's middle cell, where its axle bolt goes */
+    fun hub() = intArrayOf(x + size[0] / 2, y + size[1] / 2, z + size[2] / 2)
 }
 
 /** a bolt through the shared face of two neighbouring cells, one in piece a, one in piece b */
@@ -140,6 +144,9 @@ class Build {
      */
     fun boltAt(h: Hit): Bolt? {
         val a = at(h.x, h.y, h.z) ?: return null
+        val pa = piece(a)
+        // a wheel only ever takes one bolt, straight through its hub along its axle
+        if (pa?.kind == Kind.WHEEL) return wheelBolt(pa, if (axisOf(h.nx, h.ny, h.nz) == pa.axis.ordinal) -(h.nx + h.ny + h.nz) else 0)
         val order = ArrayList<IntArray>()
         order.add(intArrayOf(-h.nx, -h.ny, -h.nz)); order.add(intArrayOf(0, -1, 0))
         for (d in DIRS) order.add(d)
@@ -150,8 +157,28 @@ class Build {
             while (at(cx + d[0], cy + d[1], cz + d[2]) == a && steps < 30) { cx += d[0]; cy += d[1]; cz += d[2]; steps++ }
             val b = at(cx + d[0], cy + d[1], cz + d[2]) ?: continue
             if (b == a) continue
+            // bolting into a wheel from its neighbour: only through the hub, and only once
+            piece(b)?.let { pb -> if (pb.kind == Kind.WHEEL) { val hb = pb.hub(); if (cx + d[0] != hb[0] || cy + d[1] != hb[1] || cz + d[2] != hb[2] || bolts.any { it.a == b || it.b == b }) continue } }
             val bolt = Bolt(a, b, cx, cy, cz, cx + d[0], cy + d[1], cz + d[2])
             if (bolts.any { it.same(bolt) }) continue
+            bolts.add(bolt); return bolt
+        }
+        return null
+    }
+
+    private fun axisOf(nx: Int, ny: Int, nz: Int) = if (nx != 0) 0 else if (ny != 0) 1 else 2
+
+    /** the hub bolt of wheel [w]: towards [sign] along its axle (0 = whichever side has a piece) */
+    fun wheelBolt(w: Piece, sign: Int = 0): Bolt? {
+        if (bolts.any { it.a == w.id || it.b == w.id }) return null
+        val h = w.hub(); val k = w.axis.ordinal
+        for (sg in if (sign != 0) intArrayOf(sign) else intArrayOf(1, -1)) {
+            // walk out of the wheel along the axle to the first other piece
+            val d = IntArray(3); d[k] = sg
+            var cx = h[0]; var cy = h[1]; var cz = h[2]
+            while (at(cx + d[0], cy + d[1], cz + d[2]) == w.id) { cx += d[0]; cy += d[1]; cz += d[2] }
+            val b = at(cx + d[0], cy + d[1], cz + d[2]) ?: continue
+            val bolt = Bolt(w.id, b, cx, cy, cz, cx + d[0], cy + d[1], cz + d[2])
             bolts.add(bolt); return bolt
         }
         return null
@@ -160,7 +187,10 @@ class Build {
     /** bolt every touching pair once (used by the demo build and tests) */
     fun boltAllTouching(): Int {
         var n = 0
+        for (w in pieces.filter { it.kind == Kind.WHEEL }) if (wheelBolt(w) != null) n++
         for (p in pieces.toList()) for (c in p.cells()) for (d in DIRS) {
+            if (p.kind == Kind.WHEEL) continue
+            piece(at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: -1)?.let { if (it.kind == Kind.WHEEL) null else it } ?: continue
             val b = at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: continue
             if (b == p.id || bolts.any { (it.a == p.id && it.b == b) || (it.a == b && it.b == p.id) }) continue
             bolts.add(Bolt(p.id, b, c[0], c[1], c[2], c[0] + d[0], c[1] + d[1], c[2] + d[2])); n++

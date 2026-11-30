@@ -2,7 +2,8 @@ package com.metavitae.arbuild.engine
 
 /**
  * The mission ladder (founder, round 2): stationary, movable, tension, motorized, robotics.
- * Version 0.3.0 plays two still (stationary) missions; the bridge unlocks after the tower.
+ * Version 0.4.0: two still missions (tower, bridge) and the first moving one (rolling cart).
+ * Each unlocks when the one before it is passed.
  */
 enum class Rung { STATIONARY, MOVABLE, TENSION, MOTORIZED, ROBOTICS }
 
@@ -21,6 +22,12 @@ class Mission(
     fun missing(b: Build, es: Boolean = false): String? = when (id) {
         "lookout" -> if (b.deckHeight() < LOOKOUT_DECK)
             (if (es) "plataforma a ${b.deckHeight()} de $LOOKOUT_DECK agujeros" else "lookout deck at ${b.deckHeight()} of $LOOKOUT_DECK holes") else null
+        "cart" -> when {
+            b.pieces.size < 2 -> if (es) "construye un carrito sobre la base" else "build a cart on the base"
+            b.bolts.any { it.a == Build.BASE_ID || it.b == Build.BASE_ID } ->
+                if (es) "desatornilla el carrito de la base, para que pueda moverse" else "unbolt the cart from the base, so it is free to move"
+            else -> null
+        }
         else -> when {
             Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
             Bridge.road(b) == null -> if (es) "un camino plano de lado a lado del río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
@@ -31,6 +38,8 @@ class Mission(
     fun ready(b: Build) = missing(b) == null
     /** the weight this mission puts on the build during the test, if any */
     fun load(b: Build): Load? = if (id == "bridge") Bridge.load(b) else null
+    /** which test this mission runs */
+    val test get() = if (rung == Rung.MOVABLE) TestKind.PUSH else TestKind.SHAKE
 
     companion object {
         const val LOOKOUT_DECK = 12
@@ -48,7 +57,14 @@ class Mission(
             "One bolt is a pivot: the pieces can still turn around it, like a door hinge. Two bolts in different holes lock a joint solid, so it can carry weight.",
             "Un perno es un pivote: las piezas aún pueden girar a su alrededor, como una bisagra. Dos pernos en agujeros distintos dejan la unión rígida para cargar peso.",
         )
-        val ALL = listOf(LOOKOUT, BRIDGE)
+        val CART = Mission(
+            "cart", 3, Rung.MOVABLE, "Rolling cart", "Carrito rodante",
+            "Build a cart that is not bolted to the base. The test gives it one push to the right: it must roll off the base, past the yellow line, without tipping over.",
+            "Construye un carrito que no esté atornillado a la base. La prueba le da un empujón a la derecha: debe rodar fuera de la base, pasar la línea amarilla y no volcarse.",
+            "Metal sliding on metal stops almost at once: friction. A wheel turning on one bolt (its axle) rolls instead of sliding, so a small push carries it far. Wheels must face the way you want to go.",
+            "El metal que se arrastra sobre metal se detiene casi enseguida: es la fricción. Una rueda que gira sobre un perno (su eje) rueda en vez de arrastrarse, así que un empujón la lleva lejos. Las ruedas deben mirar hacia donde quieres ir.",
+        )
+        val ALL = listOf(LOOKOUT, BRIDGE, CART)
         fun byId(id: String?) = ALL.firstOrNull { it.id == id } ?: LOOKOUT
     }
 }
@@ -89,6 +105,11 @@ object Bridge {
     }
 }
 
+/** the rolling cart: the finish line is painted on the table, a little past the base's right edge */
+object Cart {
+    const val FINISH_X = Build.N + 3f
+}
+
 /** ready-made builds, for the demo and the tests (not shown to players as solutions) */
 object Demo {
     fun tower(b: Build, bolted: Boolean = true) {
@@ -100,6 +121,30 @@ object Demo {
         b.placeExact(Kind.BEAM5, Axis.X, 3, 5, 5); b.placeExact(Kind.BEAM5, Axis.Z, 5, 9, 3)
         b.placeExact(Kind.PLATE, Axis.X, 3, 13, 4)
         if (bolted) b.boltAllTouching()
+    }
+
+    /**
+     * A four-wheeled cart: two beams for a chassis, a plate across them, wheels on hub bolts.
+     * [wheels] false: the same frame sliding on two more beams instead (to show friction).
+     */
+    fun cart(b: Build, wheels: Boolean = true) {
+        b.reset()
+        if (wheels) {
+            b.placeExact(Kind.WHEEL, Axis.Z, 1, 1, 2); b.placeExact(Kind.WHEEL, Axis.Z, 5, 1, 2)
+            b.placeExact(Kind.WHEEL, Axis.Z, 1, 1, 6); b.placeExact(Kind.WHEEL, Axis.Z, 5, 1, 6)
+            b.placeExact(Kind.BEAM5, Axis.X, 2, 2, 3); b.placeExact(Kind.BEAM5, Axis.X, 2, 2, 5)
+            b.placeExact(Kind.PLATE, Axis.X, 2, 3, 3)
+        } else {
+            b.placeExact(Kind.BEAM5, Axis.X, 2, 1, 3); b.placeExact(Kind.BEAM5, Axis.X, 2, 1, 5)
+            b.placeExact(Kind.PLATE, Axis.X, 2, 2, 3)
+        }
+        // chassis and plate: locked with two bolts each; wheels: one hub bolt each
+        b.boltAllTouching()
+        for (p in b.pieces.filter { it.kind == Kind.BEAM5 }) {
+            val c = p.cells().last(); val o = b.at(c[0], c[1] + 1, c[2]) ?: continue
+            b.bolts.add(Bolt(p.id, o, c[0], c[1], c[2], c[0], c[1] + 1, c[2]))
+        }
+        b.bolts.removeAll { it.a == Build.BASE_ID || it.b == Build.BASE_ID }
     }
 
     /**

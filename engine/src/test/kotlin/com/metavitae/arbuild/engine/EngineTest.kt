@@ -140,4 +140,27 @@ class EngineTest {
             assertEquals(bolted, v.stood)
         }
     }
+
+    @Test fun wheelsTakeOneHubBolt() {
+        val b = Build(); Demo.cart(b)
+        val wheels = b.pieces.filter { it.kind == Kind.WHEEL }
+        assertEquals(4, wheels.size)
+        for (w in wheels) assertEquals("one bolt per wheel", 1, b.boltCount(w.id))
+        assertNull("no second bolt on a wheel", b.wheelBolt(wheels[0]))
+        val j = b.joints(); assertEquals(4, j.hinges.size)
+        assertNull(Mission.CART.missing(b))
+        b.bolts.add(Bolt(wheels[0].id, Build.BASE_ID, 1, 1, 2, 1, 0, 2))
+        assertNotNull("bolted to the base", Mission.CART.missing(b))
+    }
+
+    @Test fun cartRollsSlidingFrameStops() {
+        for (wheels in listOf(true, false)) {
+            val b = Build(); Demo.cart(b, wheels)
+            val sim = Sim(b, null, TestKind.PUSH); val v = sim.runAll()
+            val xs = b.pieces.filter { it.id != Build.BASE_ID }.map { "%.1f".format(sim.centreNow(it.id)[0]) }
+            sim.close()
+            println("cart wheels=$wheels: centres x=$xs tipped=${v.fell} behind=${v.behind}")
+            assertEquals(wheels, v.stood)
+        }
+    }
 }

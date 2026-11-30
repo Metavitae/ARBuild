@@ -3,6 +3,7 @@ package com.metavitae.arbuild.engine
 import com.jme3.bullet.PhysicsSpace
 import com.jme3.bullet.collision.shapes.BoxCollisionShape
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
+import com.jme3.bullet.collision.shapes.CylinderCollisionShape
 import com.jme3.bullet.joints.HingeJoint
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.jme3.math.Matrix3f
@@ -27,8 +28,13 @@ import kotlin.math.sqrt
  * Joints work like real bolts (see [Build.joints]): two bolts lock pieces into one solid body,
  * a single bolt is a hinge they can swing about.
  * A [load] (the bridge's iron block) is dropped onto the build when the test starts.
+ *
+ * The push test (moving builds): no shaking; everything but the base gets one firm push
+ * towards +x at [PUSH_V] and the build coasts for [PUSH_S]. Wheels roll on; sliding metal stops.
  */
-class Sim(private val build: Build, private val load: Load? = null) {
+enum class TestKind { SHAKE, PUSH }
+
+class Sim(private val build: Build, private val load: Load? = null, val kind: TestKind = TestKind.SHAKE) {
     companion object {
         const val G = 9.81f / Build.HOLE_M
         const val SHAKE_S = 3f
@@ -37,6 +43,10 @@ class Sim(private val build: Build, private val load: Load? = null) {
         const val STEP = 1f / 600f
         const val GAP = 0.02f
         const val FELL = 1.0f
+        const val PUSH_S = 2.5f
+        const val PUSH_V = 10f          // holes per second: about 16 cm/s, a gentle shove
+        const val ROLL_DRAG = 0.7f      // bearing and air drag on moving builds, so a cart coasts to a stop like a toy
+        const val TIP_DEG = 35f         // a moving build "tipped" when a piece leans more than this
     }
 
     private class Body(val rb: PhysicsRigidBody, val members: List<Piece>, val offsets: List<FloatArray>, val c: FloatArray)
@@ -46,8 +56,8 @@ class Sim(private val build: Build, private val load: Load? = null) {
     private val bodyOf = HashMap<Int, Pair<Body, Int>>()
     private val startCentre = HashMap<Int, FloatArray>()
     var t = 0f; private set
-    val done get() = t >= SHAKE_S + SETTLE_S
-    val shaking get() = t < SHAKE_S
+    val done get() = t >= (if (kind == TestKind.PUSH) PUSH_S else SHAKE_S + SETTLE_S)
+    val shaking get() = kind == TestKind.SHAKE && t < SHAKE_S
     /** a loud contact this step (for clank sounds): speed in holes per second, or 0 */
     var lastImpact = 0f; private set
     private var loadBody: PhysicsRigidBody? = null
@@ -75,7 +85,9 @@ class Sim(private val build: Build, private val load: Load? = null) {
             for (p in g) {
                 val pc = p.centre()
                 val half = Vector3f(p.size[0] / 2f - GAP, p.size[1] / 2f - GAP, p.size[2] / 2f - GAP)
-                val box = BoxCollisionShape(half)
+                val box = if (p.kind == Kind.WHEEL)
+                    CylinderCollisionShape(1.5f - GAP, 1f - 2 * GAP, p.axis.ordinal)   // round, so it rolls
+                else BoxCollisionShape(half)
                 box.margin = 0.01f
                 val off = floatArrayOf(pc[0] - c[0], pc[1] - c[1], pc[2] - c[2])
                 shape.addChildShape(box, off[0], off[1], off[2])
@@ -84,7 +96,7 @@ class Sim(private val build: Build, private val load: Load? = null) {
             }
             val rb = PhysicsRigidBody(shape, m)
             rb.setPhysicsLocation(Vector3f(c[0], c[1], c[2]))
-            rb.friction = 0.6f
+            rb.friction = if (g.any { it.kind == Kind.WHEEL }) 1.0f else 0.6f
             rb.restitution = 0.05f
             rb.setDamping(0.05f, 0.1f)
             rb.setSleepingThresholds(0f, 0f)   // never doze off mid-shake
@@ -104,6 +116,14 @@ class Sim(private val build: Build, private val load: Load? = null) {
             hj.setCollisionBetweenLinkedBodies(false)
             space.addJoint(hj)
             hingeCount++
+        }
+        // the push: every free body starts moving towards +x; wheels already turning, so they roll instead of skid
+        if (kind == TestKind.PUSH) for (b in bodies) {
+            if (b.members.any { it.id == Build.BASE_ID }) continue
+            b.rb.setLinearVelocity(Vector3f(PUSH_V, 0f, 0f))
+            b.rb.setDamping(ROLL_DRAG, ROLL_DRAG)
+            val w = b.members.singleOrNull()?.takeIf { it.kind == Kind.WHEEL }
+            if (w != null && w.axis == Axis.Z) b.rb.setAngularVelocity(Vector3f(0f, 0f, -PUSH_V / 1.5f))
         }
         // the bridge's iron block
         if (load != null) {
@@ -143,7 +163,7 @@ class Sim(private val build: Build, private val load: Load? = null) {
         val before = bodies.map { it.rb.getLinearVelocity(null).length() }
         while (left > 1e-6f && !done) {
             val h = minOf(STEP, left)
-            val k = if (t < SHAKE_S) SHAKE_G * G * sin(PI.toFloat() * t / SHAKE_S) else 0f   // swells and fades
+            val k = if (shaking) SHAKE_G * G * sin(PI.toFloat() * t / SHAKE_S) else 0f   // swells and fades
             val w = 2f * PI.toFloat() * 1.6f
             space.setGravity(Vector3f(k * sin(w * t), -G, 0.6f * k * cos(w * 0.73f * t)))
             space.update(h, 0)
@@ -193,8 +213,26 @@ class Sim(private val build: Build, private val load: Load? = null) {
         return floatArrayOf(d, tilt)
     }
 
-    fun verdict(): Verdict {
-        val fell = build.pieces.filter { it.id != Build.BASE_ID }.filter { movement(it.id)[0] > FELL }.map { it.id }
+    /** how far a piece leans away from upright now, in degrees (turning around the vertical does not count) */
+    fun lean(id: Int): Float {
+        val m = FloatArray(16); pieceMatrix(id, m)
+        return Math.toDegrees(acos(m[5].coerceIn(-1f, 1f).toDouble())).toFloat()
+    }
+    /** where a piece's centre is now (cell units) */
+    fun centreNow(id: Int): FloatArray {
+        val m = FloatArray(16); pieceMatrix(id, m)
+        val c = build.piece(id)?.centre() ?: return floatArrayOf(0f, 0f, 0f)
+        return floatArrayOf(m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12], m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13], m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14])
+    }
+
+    fun verdict(finishX: Float = Cart.FINISH_X): Verdict {
+        val moving = build.pieces.filter { it.id != Build.BASE_ID }
+        if (kind == TestKind.PUSH) {
+            val tipped = moving.filter { it.kind != Kind.WHEEL && lean(it.id) > TIP_DEG }.map { it.id }
+            val behind = moving.filter { centreNow(it.id)[0] < finishX }.map { it.id }
+            return Verdict(tipped, null, behind)
+        }
+        val fell = moving.filter { movement(it.id)[0] > FELL }.map { it.id }
         return Verdict(fell, loadHeld())
     }
 
@@ -202,4 +240,7 @@ class Sim(private val build: Build, private val load: Load? = null) {
 }
 
 /** [loadHeld]: null when there was no weight to carry */
-class Verdict(val fell: List<Int>, val loadHeld: Boolean? = null) { val stood get() = fell.isEmpty() && loadHeld != false }
+/** [behind]: pieces that did not reach the finish line (push test only) */
+class Verdict(val fell: List<Int>, val loadHeld: Boolean? = null, val behind: List<Int> = emptyList()) {
+    val stood get() = fell.isEmpty() && loadHeld != false && behind.isEmpty()
+}

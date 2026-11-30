@@ -27,11 +27,12 @@ import com.metavitae.arbuild.engine.Build
 import com.metavitae.arbuild.engine.Kind
 import com.metavitae.arbuild.engine.Mission
 import com.metavitae.arbuild.engine.Rung
+import com.metavitae.arbuild.engine.TestKind
 import com.metavitae.arbuild.engine.Verdict
 import java.util.Locale
 
 /**
- * AR Build (working name) 0.3.0: one screen, a guided first build, and two missions (tower, bridge).
+ * AR Build (working name) 0.4.0: one screen, a guided first build, three missions (tower, bridge, rolling cart).
  * Bolts work like real ones: one bolt is a pivot, two bolts lock a joint solid.
  * Top: the mission and how close you are. Bottom: the pieces, the bolt, turn, undo, shake test.
  * Your build is saved on the phone after every change.
@@ -131,12 +132,7 @@ class GameActivity : Activity() {
         // ---- bottom: tools
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(10)); background = round(INK, Color.argb(60, 150, 190, 230), 22) }
         tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((k, label) in listOf(Kind.BEAM3 to T("Short beam", "Viga corta"), Kind.BEAM5 to T("Beam", "Viga"), Kind.BEAM9 to T("Long beam", "Viga larga"), Kind.PLATE to T("Plate", "Placa"), null to T("Bolt", "Perno"))) {
-            val bt = chip(label) { pickTool(k) }
-            bt.setPadding(dp(4), dp(10), dp(4), dp(10)); bt.textSize = 13f; bt.maxLines = 2
-            // five equal buttons that always fit the screen (Bolt was cut off on narrow phones)
-            toolBtns.add(k to bt); tools.addView(bt, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
-        }
+        fillTools()
         bottom.addView(tools, LinearLayout.LayoutParams(-1, -2))
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
         turnBtn = chip("") { turn() }
@@ -191,10 +187,24 @@ class GameActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- tools
+    /** the piece buttons, all equal width so they always fit; new pieces appear as missions unlock them */
+    private fun fillTools() {
+        tools.removeAllViews(); toolBtns.clear()
+        val kit = mutableListOf<Pair<Kind?, String>>(Kind.BEAM3 to T("Short beam", "Viga corta"), Kind.BEAM5 to T("Beam", "Viga"), Kind.BEAM9 to T("Long beam", "Viga larga"), Kind.PLATE to T("Plate", "Placa"))
+        if (unlocked(Mission.CART)) kit += Kind.WHEEL to T("Wheel", "Rueda")   // wheels arrive with the first moving mission
+        kit += null to T("Bolt", "Perno")
+        for ((k, label) in kit) {
+            val bt = chip(label) { pickTool(k) }
+            bt.setPadding(dp(3), dp(10), dp(3), dp(10)); bt.textSize = if (kit.size > 5) 12f else 13f; bt.maxLines = 2
+            toolBtns.add(k to bt); tools.addView(bt, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        stage?.let { s -> for ((kk, bt) in toolBtns) styleChip(bt, kk == s.tool, kk == null) }
+    }
     private fun pickTool(k: Kind?) {
         val s = stage ?: return
         s.tool = k
         if (k != null && k.flatOnly && s.axis == Axis.Y) s.axis = Axis.X
+        if (k == Kind.WHEEL && s.axis == Axis.Y) s.axis = Axis.Z
         for ((kk, bt) in toolBtns) { val on = kk == k; bt.isSelected = on; styleChip(bt, on, kk == null) }
         sfx.play(Sfx.TICK, 1.3f, 0.35f)
         updateTurn()
@@ -205,7 +215,7 @@ class GameActivity : Activity() {
     private fun turn() {
         val s = stage ?: return
         val k = s.tool ?: return
-        s.axis = if (k.flatOnly) (if (s.axis == Axis.X) Axis.Z else Axis.X) else when (s.axis) { Axis.Y -> Axis.X; Axis.X -> Axis.Z; Axis.Z -> Axis.Y }
+        s.axis = if (k.flatOnly || k == Kind.WHEEL) (if (s.axis == Axis.X) Axis.Z else Axis.X) else when (s.axis) { Axis.Y -> Axis.X; Axis.X -> Axis.Z; Axis.Z -> Axis.Y }
         sfx.play(Sfx.TICK, 1.0f, 0.4f); updateTurn()
     }
     private fun updateTurn() {
@@ -213,6 +223,7 @@ class GameActivity : Activity() {
         val k = s.tool
         turnBtn.text = when {
             k == null -> T("Turn", "Girar")
+            k == Kind.WHEEL -> if (s.axis == Axis.Z) T("↻ Wheel: rolls left-right", "↻ Rueda: rueda izq-der") else T("↻ Wheel: rolls front-back", "↻ Rueda: rueda frente-fondo")
             k.flatOnly -> if (s.axis == Axis.X) T("↻ Plate: left-right", "↻ Placa: izq-der") else T("↻ Plate: front-back", "↻ Placa: frente-fondo")
             s.axis == Axis.Y -> T("↻ Standing up", "↻ De pie")
             s.axis == Axis.X -> T("↻ Lying left-right", "↻ Acostada izq-der")
@@ -253,11 +264,12 @@ class GameActivity : Activity() {
     fun onBuildChanged(m: Mission, save: String, pieces: Int, bolts: Int, loose: Int, pivots: Int, deck: Int, missing: String?, missingEs: String?) {
         prefs.edit().putString("build_${m.id}", save).apply()
         runOnUiThread {
+            testBtn.text = if (m.test == TestKind.PUSH) T("Push test", "Prueba de empujón") else T("Shake test", "Prueba de sacudida")
             missionTitle.text = T("Mission ${m.number} · ${m.title}", "Misión ${m.number} · ${m.titleEs}") + (if (won(m)) "  ★" else "") + "  ▾"
             val goal = if (m == Mission.LOOKOUT) {
                 if (deck >= Mission.LOOKOUT_DECK) T("Deck ✓ at $deck holes", "Plataforma ✓ a $deck agujeros") else T("Deck: $deck of ${Mission.LOOKOUT_DECK} holes high", "Plataforma: $deck de ${Mission.LOOKOUT_DECK} agujeros")
             } else {
-                if (missing == null) T("Road across ✓", "Camino de lado a lado ✓") else T("Needs ", "Falta ") + T(missing, missingEs ?: missing)
+                if (missing == null) (if (m == Mission.CART) T("Free to roll ✓", "Libre para rodar ✓") else T("Road across ✓", "Camino de lado a lado ✓")) else T("Needs ", "Falta ") + T(missing, missingEs ?: missing)
             }
             missionLine.text = "$goal · " + T("$pieces pieces, $bolts bolts", "$pieces piezas, $bolts pernos") +
                 (if (loose > 0) T(" · $loose loose", " · $loose sueltas") else "") + (if (pivots > 0) T(" · $pivots pivots", " · $pivots pivotes") else "")
@@ -268,7 +280,10 @@ class GameActivity : Activity() {
         hintText(if (locked) T("Locked solid: these pieces can't turn now.", "Fijas: estas piezas ya no pueden girar.")
                  else T("One bolt is a pivot: they can still turn around it. Add a second bolt in another hole to lock them.", "Un perno es un pivote: aún pueden girar. Pon un segundo perno en otro agujero para fijarlas."))
     }
-    fun onTestStarted() = runOnUiThread { guide(G_TEST); testBtn.alpha = 0.4f; hintText(T("Shaking the table…", "Sacudiendo la mesa…")) }
+    fun onTestStarted() = runOnUiThread {
+        guide(G_TEST); testBtn.alpha = 0.4f
+        hintText(if (mission.test == TestKind.PUSH) T("Push!", "¡Empujón!") else T("Shaking the table…", "Sacudiendo la mesa…"))
+    }
 
     fun onTestOver(v: Verdict, passed: Boolean) = runOnUiThread {
         testBtn.alpha = 1f; hintView.visibility = View.GONE
@@ -277,12 +292,14 @@ class GameActivity : Activity() {
         if (passed) {
             val first = !won(m)
             prefs.edit().putBoolean("won_${m.id}", true).apply()
+            if (first) fillTools()
             val next = Mission.ALL.getOrNull(m.number)
             card.addView(text("★", 54f, BRASS))
-            card.addView(text(if (m == Mission.BRIDGE) T("It held!", "¡Aguantó!") else T("It stood!", "¡Se mantuvo!"), 22f, Color.WHITE))
+            card.addView(text(when (m) { Mission.BRIDGE -> T("It held!", "¡Aguantó!"); Mission.CART -> T("It rolled!", "¡Rodó!"); else -> T("It stood!", "¡Se mantuvo!") }, 22f, Color.WHITE))
             val more = when {
                 !first -> ""
                 next != null -> T(" Mission ${next.number} is open: ${next.title}. Tap the mission at the top to go there.", " Se abrió la misión ${next.number}: ${next.titleEs}. Toca la misión arriba para ir.")
+                m.rung == Rung.MOVABLE -> T(" More moving builds, then tension (strings and springs), come in later versions.", " Más construcciones móviles, y luego tensión (cuerdas y resortes), llegan en próximas versiones.")
                 else -> T(" The next rung (moving builds) comes in a later version.", " El siguiente nivel (construcciones que se mueven) llega en una próxima versión.")
             }
             card.addView(text(T("${m.title} complete.", "${m.titleEs}: completa.") + more, 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
@@ -291,13 +308,21 @@ class GameActivity : Activity() {
             card.addView(text(T("…but the mission needs more: ", "…pero la misión pide más: ") + (T(m.missing(build, false) ?: "", m.missing(build, true) ?: "")), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         } else {
             val dropped = v.loadHeld == false
-            card.addView(text(if (dropped) T("The block fell off", "El bloque se cayó") else T("It fell", "Se cayó"), 22f, Color.WHITE))
+            val short = v.behind.isNotEmpty() && v.fell.isEmpty()
+            card.addView(text(when {
+                dropped -> T("The block fell off", "El bloque se cayó")
+                m.test == TestKind.PUSH && v.fell.isNotEmpty() -> T("It tipped over", "Se volcó")
+                short -> T("It didn't reach the line", "No llegó a la línea")
+                else -> T("It fell", "Se cayó")
+            }, 22f, Color.WHITE))
             val why = when {
-                v.fell.isEmpty() -> ""
+                v.fell.isEmpty() || m.test == TestKind.PUSH -> ""
                 v.fell.size == 1 -> T("1 piece moved or tipped. ", "1 pieza se movió o volcó. ")
                 else -> T("${v.fell.size} pieces moved or tipped. ", "${v.fell.size} piezas se movieron o volcaron. ")
             }
-            val tip = if (m == Mission.BRIDGE) T("Check the orange (loose) pieces and the joints with only one bolt: they can turn. Two bolts lock a joint.", "Revisa las piezas sueltas (naranja) y las uniones con un solo perno: pueden girar. Dos pernos la fijan.")
+            val tip = if (m == Mission.CART) (if (short) T("Metal sliding on metal stops at once. Put wheels under it, each on one bolt through its hub, rolling left-right.", "El metal que se arrastra se detiene enseguida. Ponle ruedas, cada una con un perno en su centro, rodando izq-der.")
+                                              else T("Keep it low and wide, like a real cart, so it doesn't tip.", "Hazlo bajo y ancho, como un carrito real, para que no se vuelque."))
+                      else if (m == Mission.BRIDGE) T("Check the orange (loose) pieces and the joints with only one bolt: they can turn. Two bolts lock a joint.", "Revisa las piezas sueltas (naranja) y las uniones con un solo perno: pueden girar. Dos pernos la fijan.")
                       else T("Loose pieces only rest on each other: bolt them, so the tower acts as one solid body.", "Las piezas sueltas solo se apoyan: atorníllalas para que la torre sea un solo cuerpo sólido.")
             card.addView(text(why + tip, 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         }
@@ -310,7 +335,7 @@ class GameActivity : Activity() {
     private fun showMissions() {
         card.removeAllViews()
         card.addView(text(T("Missions", "Misiones"), 22f, Color.WHITE))
-        card.addView(text(T("Still builds", "Construcciones quietas"), 12f, Color.argb(160, 255, 255, 255)).apply { setPadding(0, 0, 0, dp(8)) })
+        card.addView(text(T("Still builds, then moving ones", "Primero quietas, luego móviles"), 12f, Color.argb(160, 255, 255, 255)).apply { setPadding(0, 0, 0, dp(8)) })
         for (m in Mission.ALL) {
             val open = unlocked(m); val here = m == mission
             val row = LinearLayout(this).apply {
@@ -349,7 +374,7 @@ class GameActivity : Activity() {
         card.addView(text(T("Mission ${mission.number} · ${mission.title}", "Misión ${mission.number} · ${mission.titleEs}"), 15f, BRASS).apply { setPadding(0, dp(14), 0, 0) })
         card.addView(text(T(mission.goal, mission.goalEs), 13f, Color.argb(220, 255, 255, 255)))
         val ladder = listOf(Rung.STATIONARY to T("Still", "Quietas"), Rung.MOVABLE to T("Moving", "Móviles"), Rung.TENSION to T("Tension", "Tensión"), Rung.MOTORIZED to T("Motors", "Motores"), Rung.ROBOTICS to T("Robots", "Robots"))
-        card.addView(text(ladder.joinToString("  ›  ") { (r, n) -> if (r == Rung.STATIONARY) n else "🔒$n" }, 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(14)) })
+        card.addView(text(ladder.joinToString("  ›  ") { (r, n) -> if (Mission.ALL.any { it.rung == r && unlocked(it) }) n else "🔒$n" }, 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(14)) })
         card.addView(button(T("Build", "Construir")) { card.visibility = View.GONE; prefs.edit().putBoolean("seen_help", true).apply() })
         card.addView(text(T("Start over", "Empezar de nuevo"), 13f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; stage?.startOver() } })
         card.visibility = View.VISIBLE
