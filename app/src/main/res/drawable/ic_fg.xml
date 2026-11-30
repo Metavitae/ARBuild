@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- an A-frame of perforated steel with a brass bolt: original Kithe workshop icon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFB4BCC8" android:pathData="M30,80 L50,30 L58,30 L38,80 Z" />
+    <path android:fillColor="#FF96A0AE" android:pathData="M78,80 L58,30 L50,30 L70,80 Z" />
+    <path android:fillColor="#FF3366B3" android:pathData="M34,64 L74,64 L74,71 L34,71 Z" />
+    <path android:fillColor="#FF1A1F29" android:pathData="M43,49 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+    <path android:fillColor="#FF1A1F29" android:pathData="M65,49 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+    <path android:fillColor="#FFE8B65A" android:pathData="M54,27 l5,2.9 l0,5.8 l-5,2.9 l-5,-2.9 l0,-5.8 Z" />
+</vector>

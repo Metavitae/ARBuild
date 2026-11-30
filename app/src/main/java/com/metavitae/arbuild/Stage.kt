@@ -1,0 +1,593 @@
+package com.metavitae.arbuild
+
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.os.SystemClock
+import com.google.ar.core.Anchor
+import com.google.ar.core.Config
+import com.google.ar.core.Coordinates2d
+import com.google.ar.core.Frame
+import com.google.ar.core.HitResult
+import com.google.ar.core.Plane
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
+import com.metavitae.arbuild.engine.Axis
+import com.metavitae.arbuild.engine.Bolt
+import com.metavitae.arbuild.engine.Build
+import com.metavitae.arbuild.engine.Hit
+import com.metavitae.arbuild.engine.Kind
+import com.metavitae.arbuild.engine.Mission
+import com.metavitae.arbuild.engine.Piece
+import com.metavitae.arbuild.engine.Sim
+import com.metavitae.arbuild.engine.Verdict
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentLinkedQueue
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * The workshop picture and the building hands.
+ * - Phone with Google AR: point at a table, tap: the metal base lands there. Walk around your build.
+ * - Phone without it: the base stands on its own workbench; drag empty space to walk around.
+ * Touch the build to place the chosen piece (a see-through preview follows your finger; lift to fix it).
+ * With the Bolt tool, tap where two pieces meet. "Shake test" runs real physics (Bullet).
+ * The AR camera code is copied from ARtifire's Stage (itself from PONGAR), never shared.
+ */
+class Stage(private val a: GameActivity, val arOn: Boolean, private val build: Build) : GLSurfaceView.Renderer {
+    enum class Phase { PLACING, BUILD, TEST }
+
+    @Volatile var phase = if (arOn) Phase.PLACING else Phase.BUILD; private set
+
+    // ---------------------------------------------------------------- commands from the UI thread
+    private val touches = ConcurrentLinkedQueue<FloatArray>()
+    private val cmds = ConcurrentLinkedQueue<() -> Unit>()
+    fun touch(kind: Int, x: Float, y: Float) { touches.add(floatArrayOf(kind.toFloat(), x, y)) }
+    fun post(c: () -> Unit) { cmds.add(c) }
+
+    @Volatile var tool: Kind? = Kind.BEAM9          // null = the Bolt tool
+    @Volatile var axis: Axis = Axis.Y
+
+    // ---------------------------------------------------------------- undo
+    private sealed class Act { class Placed(val id: Int) : Act(); class Bolted(val b: Bolt) : Act() }
+    private val undo = ArrayList<Act>()
+
+    // ---------------------------------------------------------------- picture
+    var w = 1; private set
+    var h = 1; private set
+    private val viewM = FloatArray(16); private val proj = FloatArray(16); private val vp = FloatArray(16)
+    private val tableM = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+    private val buildM = FloatArray(16); private val modelM = FloatArray(16); private val pm = FloatArray(16)
+    private val tmp = FloatArray(16); private val inv = FloatArray(16); private val eye = FloatArray(3)
+    private val v4 = FloatArray(4); private val r4 = FloatArray(4)
+    private var meshProg = 0; private var camProg = 0; private var camTex = 0
+    private var lastMs = 0L
+
+    private val meshes = HashMap<Int, FloatBuffer>()      // piece id -> its triangles (build cells)
+    private var boltMesh: FloatBuffer? = null; private var boltVerts = 0
+    private val boltParts = ArrayList<Pair<Int, FloatBuffer>>() // during the test: each half moves with its piece
+    private var tableMesh: FloatBuffer? = null
+    private var goalMesh: FloatBuffer? = null
+    private var ghost: Piece? = null; private var ghostMesh: FloatBuffer? = null
+    private var hover: Int = -1
+
+    // ---------------------------------------------------------------- the shake test
+    private var sim: Sim? = null
+    private var shakeX = 0f; private var shakeZ = 0f
+
+    // ---------------------------------------------------------------- touches
+    private var downX = 0f; private var downY = 0f; private var lastX = 0f; private var lastY = 0f
+    private var downOnBuild = false; private var moved = false
+    private var orbitYaw = 0.7f; private var orbitPitch = 0.55f
+
+    // ---------------------------------------------------------------- Google AR
+    private var session: Session? = null
+    @Volatile private var geoSet = false
+    private val ndc = buf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+    private val uvB = buf(FloatArray(8))
+    private var anchor: Anchor? = null
+    private var faceX = 0f; private var faceZ = 1f
+    @Volatile private var tapAt: FloatArray? = null
+    private var lostSince = 0L
+
+    fun resumeAr(): Boolean {
+        if (!arOn) return true
+        if (session == null) {
+            try {
+                session = Session(a).also { s ->
+                    val c = Config(s)
+                    c.focusMode = Config.FocusMode.AUTO
+                    c.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+                    c.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                    c.lightEstimationMode = Config.LightEstimationMode.DISABLED
+                    s.configure(c)
+                }
+            } catch (e: Exception) { a.diary("Google AR failed to start: ${e.javaClass.simpleName}"); return false }
+            geoSet = false
+        }
+        return try { session?.resume(); true } catch (e: Exception) { a.diary("Google AR failed to resume: ${e.javaClass.simpleName}"); false }
+    }
+    fun pauseAr() { runCatching { session?.pause() } }
+    fun closeAr() { runCatching { session?.close() }; session = null }
+
+    // ---------------------------------------------------------------- GL setup
+    override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
+        GLES20.glClearColor(0.075f, 0.085f, 0.11f, 1f)
+        meshProg = program(MESH_VS, MESH_FS)
+        if (arOn) {
+            val t = IntArray(1); GLES20.glGenTextures(1, t, 0); camTex = t[0]
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            camProg = program("attribute vec2 p; attribute vec2 t; varying vec2 v; void main(){ v=t; gl_Position=vec4(p,0.0,1.0); }",
+                "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v; uniform samplerExternalOES s; void main(){ gl_FragColor=vec4(texture2D(s,v).rgb,1.0); }")
+        }
+        rebuildAll()
+    }
+    override fun onSurfaceChanged(g: GL10?, width: Int, height: Int) { w = width; h = height; GLES20.glViewport(0, 0, w, h); geoSet = false }
+
+    // ---------------------------------------------------------------- one frame
+    override fun onDrawFrame(g: GL10?) {
+        val now = SystemClock.uptimeMillis()
+        val dt = if (lastMs == 0L) 0f else ((now - lastMs) / 1000f).coerceIn(0f, 0.05f)
+        lastMs = now
+        while (true) { val c = cmds.poll() ?: break; c() }
+        GLES20.glDepthMask(true)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+
+        val show = try { if (arOn) arFrame(now) else orbitFrame() } catch (e: Exception) { a.diary("frame error: ${e.javaClass.simpleName} ${e.message}"); false }
+        if (!show) { drainTouches(); return }
+
+        if (phase == Phase.TEST) stepTest(dt)
+        computeBuildM()
+        handleTouches()
+        if (phase == Phase.PLACING) { drawScene(placing = true); drainTouches(); return }
+        drawScene(placing = false)
+    }
+    private fun drainTouches() { while (true) { val t = touches.poll() ?: break; if (t[0] == 2f) tapAt = floatArrayOf(t[1], t[2]) } }
+
+    private fun computeBuildM() {
+        System.arraycopy(tableM, 0, buildM, 0, 16)
+        val u = Build.HOLE_M
+        Matrix.scaleM(buildM, 0, u, u, u)
+        Matrix.translateM(buildM, 0, -Build.N / 2f + shakeX, 0f, -Build.N / 2f + shakeZ)
+    }
+
+    // ---------------------------------------------------------------- building
+    private fun handleTouches() {
+        while (true) {
+            val t = touches.poll() ?: break
+            val kind = t[0].toInt(); val x = t[1]; val y = t[2]
+            if (phase != Phase.BUILD || sim != null) { if (kind == 2) tapAt = floatArrayOf(x, y); if (!arOn) orbit(kind, x, y); continue }
+            when (kind) {
+                0 -> {
+                    downX = x; downY = y; lastX = x; lastY = y; moved = false
+                    val hit = pick(x, y)
+                    downOnBuild = hit != null
+                    if (hit != null) preview(hit) else clearPreview()
+                }
+                1 -> {
+                    if (hypot(x - downX, y - downY) > 12f * a.density) moved = true
+                    if (downOnBuild) { val hit = pick(x, y); if (hit != null) preview(hit) else clearPreview() }
+                    else if (!arOn) orbit(1, x, y)
+                    lastX = x; lastY = y
+                }
+                2 -> {
+                    if (downOnBuild) {
+                        val hit = pick(x, y)
+                        if (tool == null) { if (hit != null && (!moved || hypot(x - downX, y - downY) < 30f * a.density)) bolt(hit) }
+                        else commitGhost()
+                    }
+                    clearPreview(); downOnBuild = false
+                }
+            }
+        }
+    }
+    private fun orbit(kind: Int, x: Float, y: Float) {
+        if (kind == 0) { lastX = x; lastY = y }
+        if (kind == 1) {
+            orbitYaw -= (x - lastX) / w * 4f
+            orbitPitch = (orbitPitch + (y - lastY) / h * 2.5f).coerceIn(0.08f, 1.35f)
+            lastX = x; lastY = y
+        }
+    }
+
+    private fun preview(hit: Hit) {
+        val k = tool
+        if (k == null) { hover = hit.piece; ghost = null; ghostMesh = null; return }
+        hover = -1
+        val p = build.proposal(k, if (k.flatOnly && axis == Axis.Y) Axis.X else axis, hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz)
+        if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
+        val same = ghost?.let { it.x == p.x && it.y == p.y && it.z == p.z && it.axis == p.axis && it.kind == p.kind } ?: false
+        if (!same) { ghost = p; ghostMesh = pieceMesh(p); a.sound(Sfx.TICK, 1.6f, 0.08f) }
+    }
+    private fun clearPreview() { ghost = null; ghostMesh = null; hover = -1 }
+
+    private fun commitGhost() {
+        val gp = ghost ?: return
+        val p = build.placeExact(gp.kind, gp.axis, gp.x, gp.y, gp.z) ?: return
+        meshes[p.id] = pieceMesh(p)
+        undo.add(Act.Placed(p.id))
+        a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - p.kind.len) / 9f, 0.9f); a.buzz(14)
+        a.diary("placed ${p.kind.label} #${p.id} at ${p.x},${p.y},${p.z} ${p.axis} · height ${build.height()} · deck ${build.deckHeight()}")
+        changed()
+    }
+    private fun bolt(hit: Hit) {
+        val b = build.boltAt(hit)
+        if (b == null) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.hint(GameActivity.H_NO_BOLT); return }
+        undo.add(Act.Bolted(b)); rebuildBolts()
+        a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25)
+        a.diary("bolted #${b.a} to #${b.b} · ${build.bolts.size} bolts")
+        changed()
+    }
+
+    fun doUndo() = post {
+        if (phase != Phase.BUILD || sim != null) return@post
+        when (val u = undo.removeLastOrNull() ?: return@post) {
+            is Act.Placed -> { build.remove(u.id); meshes.remove(u.id); rebuildBolts() }
+            is Act.Bolted -> { build.bolts.removeAll { it.same(u.b) }; rebuildBolts() }
+        }
+        a.sound(Sfx.TICK, 0.9f, 0.5f); changed()
+    }
+    fun startOver() = post { if (phase == Phase.TEST) endTest(); build.reset(); undo.clear(); rebuildAll(); changed(); a.diary("start over") }
+    fun loadDemo() = post {
+        if (phase == Phase.TEST) endTest()
+        com.metavitae.arbuild.engine.Demo.tower(build); undo.clear(); rebuildAll(); changed()
+        if (phase == Phase.PLACING && !arOn) phase = Phase.BUILD
+        a.diary("demo tower loaded: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts")
+    }
+
+    private fun changed() {
+        val loose = build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 }
+        a.onBuildChanged(build.save(), build.pieces.size - 1, build.bolts.size, loose, build.height(), build.deckHeight())
+    }
+
+    // ---------------------------------------------------------------- the shake test
+    fun startTest() = post {
+        if (phase != Phase.BUILD || sim != null) return@post
+        clearPreview()
+        sim = Sim(build); phase = Phase.TEST
+        // bolt halves ride on their own piece during the test
+        boltParts.clear()
+        for (b in build.bolts) { boltParts.add(b.a to boltHalf(b, true)); boltParts.add(b.b to boltHalf(b, false)) }
+        a.sound(Sfx.RATTLE, 1f, 0.7f)
+        a.diary("shake test started: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts, ${build.groups().size} solid groups")
+        a.onTestStarted()
+    }
+    private var rattleT = 0f
+    private fun stepTest(dt: Float) {
+        val s = sim ?: return
+        s.step(dt)
+        // the table really moves: shift the picture with the same push the physics feels (x = -a / w²)
+        val k = if (s.t < Sim.SHAKE_S) Sim.SHAKE_G * Sim.G * sin(PI.toFloat() * s.t / Sim.SHAKE_S) else 0f
+        val wv = 2f * PI.toFloat() * 1.6f
+        shakeX = -k * sin(wv * s.t) / (wv * wv); shakeZ = -0.6f * k * cos(wv * 0.73f * s.t) / (wv * 0.73f * wv * 0.73f) * 0.3f
+        rattleT -= dt
+        if (s.lastImpact > 25f && rattleT <= 0f) { a.sound(Sfx.CLANK, 0.6f + Math.random().toFloat() * 0.5f, (s.lastImpact / 150f).coerceIn(0.2f, 1f)); rattleT = 0.08f }
+        if (s.shaking && rattleT <= -0.35f) { a.sound(Sfx.RATTLE, 0.9f + Math.random().toFloat() * 0.2f, 0.35f); rattleT = 0f }
+        if (s.done) {
+            val v = s.verdict()
+            val ok = v.stood && Mission.LOOKOUT.ready(build)
+            a.diary("shake test over: " + (if (v.stood) "it stood" else "${v.fell.size} pieces fell") + " · deck ${build.deckHeight()} of ${Mission.LOOKOUT.deck} · mission " + (if (ok) "PASSED" else "not yet"))
+            a.sound(if (ok) Sfx.WIN else if (v.stood) Sfx.TICK else Sfx.FAIL, 1f, 0.9f)
+            a.onTestOver(v, ok)
+            shakeX = 0f; shakeZ = 0f
+            phase = Phase.BUILD   // stays frozen where it ended until "Back to building"
+            frozen = true
+        }
+    }
+    /** after the test the pieces stay where physics left them, until the player goes back to building */
+    @Volatile private var frozen = false
+    fun backToBuilding() = post { endTest() }
+    private fun endTest() { sim?.close(); sim = null; frozen = false; boltParts.clear(); shakeX = 0f; shakeZ = 0f; phase = Phase.BUILD }
+
+    // ---------------------------------------------------------------- the POCO: its own workbench
+    private fun orbitFrame(): Boolean {
+        Matrix.perspectiveM(proj, 0, 50f, w / h.toFloat(), 0.02f, 20f)
+        val r = 0.62f; val ty = 0.09f
+        val ex = r * cos(orbitPitch) * sin(orbitYaw); val ey = ty + r * sin(orbitPitch); val ez = r * cos(orbitPitch) * cos(orbitYaw)
+        Matrix.setLookAtM(viewM, 0, ex, ey, ez, 0f, ty, 0f, 0f, 1f, 0f)
+        Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
+        Matrix.setIdentityM(tableM, 0)
+        eye[0] = ex; eye[1] = ey; eye[2] = ez
+        if (phase == Phase.PLACING) phase = Phase.BUILD
+        return true
+    }
+
+    // ---------------------------------------------------------------- the 8T: Google AR
+    private fun arFrame(now: Long): Boolean {
+        val s = session ?: return false
+        if (!geoSet) { @Suppress("DEPRECATION") s.setDisplayGeometry(a.windowManager.defaultDisplay.rotation, w, h); geoSet = true }
+        s.setCameraTextureName(camTex)
+        val f = s.update()
+        if (f.hasDisplayGeometryChanged()) { ndc.position(0); uvB.position(0); f.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndc, Coordinates2d.TEXTURE_NORMALIZED, uvB) }
+        if (f.timestamp != 0L) drawCamera()
+        val cam = f.camera
+        val tracking = cam.trackingState == TrackingState.TRACKING
+        if (tracking) {
+            cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(proj, 0, 0.02f, 30f); Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
+            val cp = cam.pose; eye[0] = cp.tx(); eye[1] = cp.ty(); eye[2] = cp.tz()
+        }
+        if (phase == Phase.PLACING) {
+            if (!tracking) { a.hint(GameActivity.H_SEARCH); return false }
+            val t = tapAt; tapAt = null
+            if (t != null) {
+                val hit = planeHit(f, t[0], t[1]) ?: planeHit(f, t[0], t[1], false)
+                if (hit != null && pin(hit, cam)) {
+                    a.diary("base put on the table (Google AR)")
+                    phase = Phase.BUILD; a.sound(Sfx.CLANK, 0.6f, 1f); a.hint(GameActivity.H_NONE); a.onBasePlaced(); return true
+                }
+                a.sound(Sfx.TICK, 0.6f, 0.3f)
+            }
+            val hit = planeHit(f, w / 2f, h * 0.5f) ?: planeHit(f, w / 2f, h * 0.5f, false)
+            if (hit == null) { a.hint(GameActivity.H_SEARCH); return false }
+            val p = hit.hitPose; val c = cam.pose
+            face(c.tx() - p.tx(), c.tz() - p.tz()); setTable(p.tx(), p.ty(), p.tz())
+            a.hint(GameActivity.H_TAP_BASE); return true
+        }
+        tapAt = null
+        val an = anchor
+        if (!tracking || an == null || an.trackingState != TrackingState.TRACKING) {
+            if (lostSince == 0L) { lostSince = now; a.diary("Google AR: table lost (camera ${cam.trackingState}" + (if (!tracking) ", ${cam.trackingFailureReason}" else "") + ")") }
+            if (now - lostSince > 1500) a.hint(GameActivity.H_LOST)
+            return lostSince != 0L && now - lostSince < 1500 && an != null
+        }
+        if (lostSince != 0L) { a.diary("Google AR: table back after %.1f s".format((now - lostSince) / 1000f)); lostSince = 0L; a.hint(GameActivity.H_NONE) }
+        val p = an.pose; steady(p.tx(), p.ty(), p.tz())
+        return true
+    }
+    fun moveBase() = post { if (arOn && phase == Phase.BUILD && sim == null) { anchor?.detach(); anchor = null; phase = Phase.PLACING; a.diary("moving the base") } }
+    private fun planeHit(frame: Frame, x: Float, y: Float, inside: Boolean = true): HitResult? = frame.hitTest(x, y).firstOrNull { r ->
+        val tr = r.trackable
+        tr is Plane && tr.type == Plane.Type.HORIZONTAL_UPWARD_FACING && tr.trackingState == TrackingState.TRACKING && (!inside || tr.isPoseInPolygon(r.hitPose))
+    }
+    private fun pin(hit: HitResult, cam: com.google.ar.core.Camera): Boolean {
+        val made = runCatching { session?.createAnchor(hit.hitPose) }.getOrNull() ?: return false
+        anchor?.detach(); anchor = made
+        val p = made.pose; val c = cam.pose
+        face(c.tx() - p.tx(), c.tz() - p.tz()); setTable(p.tx(), p.ty(), p.tz()); smoothOk = false
+        return true
+    }
+    /** Google AR nudges its anchor a few millimetres every frame: glide toward it instead of shaking (from PONGAR 0.3.0) */
+    private var smX = 0f; private var smY = 0f; private var smZ = 0f; private var smoothOk = false
+    private fun steady(x: Float, y: Float, z: Float) {
+        val dx = x - smX; val dy = y - smY; val dz = z - smZ
+        if (!smoothOk || sqrt(dx * dx + dy * dy + dz * dz) > 0.04f) { smX = x; smY = y; smZ = z; smoothOk = true }
+        else { val k = 0.18f; smX += dx * k; smY += dy * k; smZ += dz * k }
+        setTable(smX, smY, smZ)
+    }
+    private fun face(dx: Float, dz: Float) { val l = sqrt(dx * dx + dz * dz); if (l < 1e-4f) return; faceX = dx / l; faceZ = dz / l }
+    private fun setTable(x: Float, y: Float, z: Float) {
+        java.util.Arrays.fill(tableM, 0f)
+        tableM[0] = faceZ; tableM[2] = -faceX; tableM[5] = 1f; tableM[8] = faceX; tableM[10] = faceZ
+        tableM[12] = x; tableM[13] = y; tableM[14] = z; tableM[15] = 1f
+    }
+    private fun drawCamera() {
+        GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false)
+        GLES20.glUseProgram(camProg)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(camProg, "s"), 0)
+        val ap = GLES20.glGetAttribLocation(camProg, "p"); val at = GLES20.glGetAttribLocation(camProg, "t")
+        ndc.position(0); uvB.position(0)
+        GLES20.glVertexAttribPointer(ap, 2, GLES20.GL_FLOAT, false, 0, ndc); GLES20.glEnableVertexAttribArray(ap)
+        GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, uvB); GLES20.glEnableVertexAttribArray(at)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(ap); GLES20.glDisableVertexAttribArray(at)
+        GLES20.glDepthMask(true)
+    }
+
+    // ---------------------------------------------------------------- picking: the finger's ray in build cells
+    private fun pick(sx: Float, sy: Float): Hit? {
+        Matrix.multiplyMM(tmp, 0, vp, 0, buildM, 0)
+        if (!Matrix.invertM(inv, 0, tmp, 0)) return null
+        val nx = 2f * sx / w - 1f; val ny = 1f - 2f * sy / h
+        val o = un(nx, ny, -1f) ?: return null; val f = un(nx, ny, 1f) ?: return null
+        val dx = f[0] - o[0]; val dy = f[1] - o[1]; val dz = f[2] - o[2]
+        val l = sqrt(dx * dx + dy * dy + dz * dz)
+        return build.pick(o[0], o[1], o[2], dx / l, dy / l, dz / l)
+    }
+    private fun un(x: Float, y: Float, z: Float): FloatArray? {
+        v4[0] = x; v4[1] = y; v4[2] = z; v4[3] = 1f
+        Matrix.multiplyMV(r4, 0, inv, 0, v4, 0)
+        if (abs(r4[3]) < 1e-9f) return null
+        return floatArrayOf(r4[0] / r4[3], r4[1] / r4[3], r4[2] / r4[3])
+    }
+
+    // ---------------------------------------------------------------- drawing
+    private fun drawScene(placing: Boolean) {
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUseProgram(meshProg)
+        GLES20.glUniform3f(loc("uEye"), eye[0], eye[1], eye[2])
+        if (!arOn) tableMesh?.let { drawMesh(it, buildM, TABLE, 1f, 0f) }
+        val s = sim
+        val testing = s != null
+        for (p in build.pieces) {
+            val m = meshes[p.id] ?: continue
+            if (placing && p.id != Build.BASE_ID) continue
+            val model = if (testing) { s!!.pieceMatrix(p.id, pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); modelM } else buildM
+            val col = colourOf(p.kind)
+            val loose = tool == null && !testing && p.id != Build.BASE_ID && build.boltCount(p.id) == 0
+            val hi = when { p.id == hover -> 0.9f; loose -> 0.45f; else -> 0f }
+            drawMesh(m, model, col, if (placing) 0.85f else 1f, hi)
+        }
+        if (testing) {
+            for ((id, mesh) in boltParts) { s!!.pieceMatrix(id, pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(mesh, modelM, BOLT, 1f, 0f) }
+        } else boltMesh?.let { drawMesh(it, buildM, BOLT, 1f, 0f) }
+
+        // see-through things last
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA); GLES20.glDepthMask(false)
+        if (!placing) goalMesh?.let { drawMesh(it, buildM, if (build.deckHeight() >= Mission.LOOKOUT.deck) GOAL_OK else GOAL, 0.45f, 0.3f) }
+        ghostMesh?.let { gm -> ghost?.let { drawMesh(gm, buildM, GHOST, 0.5f, 0.4f) } }
+        GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun drawMesh(fb: FloatBuffer, model: FloatArray, col: FloatArray, alpha: Float, hi: Float) {
+        Matrix.multiplyMM(tmp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(loc("uMVP"), 1, false, tmp, 0)
+        GLES20.glUniformMatrix4fv(loc("uM"), 1, false, model, 0)
+        GLES20.glUniform3f(loc("uCol"), col[0], col[1], col[2])
+        GLES20.glUniform1f(loc("uA"), alpha); GLES20.glUniform1f(loc("uHi"), hi)
+        val ap = GLES20.glGetAttribLocation(meshProg, "p"); val an = GLES20.glGetAttribLocation(meshProg, "n"); val au = GLES20.glGetAttribLocation(meshProg, "u")
+        fb.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, 36, fb); GLES20.glEnableVertexAttribArray(ap)
+        fb.position(3); GLES20.glVertexAttribPointer(an, 3, GLES20.GL_FLOAT, false, 36, fb); GLES20.glEnableVertexAttribArray(an)
+        fb.position(6); GLES20.glVertexAttribPointer(au, 3, GLES20.GL_FLOAT, false, 36, fb); GLES20.glEnableVertexAttribArray(au)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, fb.capacity() / 9)
+        fb.position(0)
+    }
+    private val locs = HashMap<String, Int>()
+    private fun loc(n: String) = locs.getOrPut(n) { GLES20.glGetUniformLocation(meshProg, n) }
+
+    // ---------------------------------------------------------------- meshes (built in cell units)
+    private fun rebuildAll() {
+        locs.clear()
+        meshes.clear(); for (p in build.pieces) meshes[p.id] = pieceMesh(p)
+        rebuildBolts()
+        // the workbench (only without AR): a wide dark board under the base
+        val tb = ArrayList<Float>()
+        box(tb, -30f, -0.6f, -30f, 30f + Build.N, -0.02f, 30f + Build.N, holes = BooleanArray(6))
+        tableMesh = buf(tb.toFloatArray())
+        // the goal: a thin glowing frame at the deck height the mission asks for
+        val gy = 1f + Mission.LOOKOUT.deck; val gb = ArrayList<Float>(); val n = Build.N.toFloat(); val th = 0.12f
+        box(gb, 0f, gy, 0f, n, gy + th, th, BooleanArray(6)); box(gb, 0f, gy, n - th, n, gy + th, n, BooleanArray(6))
+        box(gb, 0f, gy, 0f, th, gy + th, n, BooleanArray(6)); box(gb, n - th, gy, 0f, n, gy + th, n, BooleanArray(6))
+        goalMesh = buf(gb.toFloatArray())
+    }
+
+    private fun pieceMesh(p: Piece): FloatBuffer {
+        val g = if (p.kind == Kind.BASE) 0.0f else 0.045f
+        val out = ArrayList<Float>(36 * 9)
+        // faces: +x, -x, +y, -y, +z, -z. Beams: holes on the four long sides. Plates and base: holes on top and bottom.
+        val holes = when (p.kind) {
+            Kind.PLATE, Kind.BASE -> booleanArrayOf(false, false, true, true, false, false)
+            else -> BooleanArray(6) { f -> f / 2 != p.axis.ordinal }
+        }
+        val x0 = p.x + g; val y0 = p.y + g; val z0 = p.z + g
+        val x1 = p.x + p.size[0] - g; val y1 = p.y + p.size[1] - g; val z1 = p.z + p.size[2] - g
+        if (p.kind == Kind.PLATE) {
+            // a deck plate: a thin top sheet with folded flanges down its sides
+            val t = 0.22f
+            box(out, x0, y1 - t, z0, x1, y1, z1, holes)
+            box(out, x0, y0 + 0.25f, z0, x1, y1 - t, z0 + 0.1f, BooleanArray(6)); box(out, x0, y0 + 0.25f, z1 - 0.1f, x1, y1 - t, z1, BooleanArray(6))
+            box(out, x0, y0 + 0.25f, z0, x0 + 0.1f, y1 - t, z1, BooleanArray(6)); box(out, x1 - 0.1f, y0 + 0.25f, z0, x1, y1 - t, z1, BooleanArray(6))
+        } else box(out, x0, y0, z0, x1, y1, z1, holes)
+        return buf(out.toFloatArray())
+    }
+
+    private fun box(o: ArrayList<Float>, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, holes: BooleanArray) {
+        val c = arrayOf(floatArrayOf(x0, y0, z0), floatArrayOf(x1, y0, z0), floatArrayOf(x1, y1, z0), floatArrayOf(x0, y1, z0),
+            floatArrayOf(x0, y0, z1), floatArrayOf(x1, y0, z1), floatArrayOf(x1, y1, z1), floatArrayOf(x0, y1, z1))
+        // each face counter-clockwise seen from outside
+        val faces = arrayOf(intArrayOf(1, 2, 6, 5), intArrayOf(4, 7, 3, 0), intArrayOf(3, 7, 6, 2), intArrayOf(0, 1, 5, 4), intArrayOf(4, 5, 6, 7), intArrayOf(0, 3, 2, 1))
+        val norms = arrayOf(floatArrayOf(1f, 0f, 0f), floatArrayOf(-1f, 0f, 0f), floatArrayOf(0f, 1f, 0f), floatArrayOf(0f, -1f, 0f), floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, -1f))
+        for (f in 0..5) {
+            val q = faces[f]; val n = norms[f]; val axisN = f / 2
+            val ua = if (axisN == 0) 2 else 0; val ub = if (axisN == 1) 2 else 1
+            for (i in intArrayOf(0, 1, 2, 0, 2, 3)) {
+                val v = c[q[i]]
+                o.add(v[0]); o.add(v[1]); o.add(v[2]); o.add(n[0]); o.add(n[1]); o.add(n[2])
+                o.add(v[ua]); o.add(v[ub]); o.add(if (holes[f]) 1f else 0f)
+            }
+        }
+    }
+
+    private fun rebuildBolts() {
+        val out = ArrayList<Float>()
+        for (b in build.bolts) { hexOf(out, b, true); hexOf(out, b, false) }
+        boltMesh = if (out.isEmpty()) null else buf(out.toFloatArray())
+    }
+    private fun boltHalf(b: Bolt, head: Boolean): FloatBuffer { val o = ArrayList<Float>(); hexOf(o, b, head); return buf(o.toFloatArray()) }
+
+    /** a hex bolt head on the outside of piece a's cell, and its nut on the outside of piece b's cell */
+    private fun hexOf(o: ArrayList<Float>, b: Bolt, head: Boolean) {
+        val d = intArrayOf(b.bx - b.ax, b.by - b.ay, b.bz - b.az)
+        val cx = (if (head) b.ax else b.bx) + 0.5f; val cy = (if (head) b.ay else b.by) + 0.5f; val cz = (if (head) b.az else b.bz) + 0.5f
+        val s = if (head) -1f else 1f
+        // centre of the outer face, pushed just outside it
+        val fx = cx + s * d[0] * 0.5f; val fy = cy + s * d[1] * 0.5f; val fz = cz + s * d[2] * 0.5f
+        val hgt = if (head) 0.16f else 0.2f; val r = if (head) 0.26f else 0.22f
+        val ax = d.indexOfFirst { it != 0 }.coerceAtLeast(0)
+        val u = if (ax == 0) 1 else 0; val v = if (ax == 2) 1 else 2
+        fun pt(ang: Float, out: Float): FloatArray {
+            val p = floatArrayOf(fx, fy, fz)
+            p[ax] += s * (if (d[ax] != 0) d[ax].toFloat() else 1f) * out
+            p[u] += r * cos(ang); p[v] += r * sin(ang); return p
+        }
+        fun tri(p0: FloatArray, p1: FloatArray, p2: FloatArray, n: FloatArray) {
+            for (p in arrayOf(p0, p1, p2)) { o.add(p[0]); o.add(p[1]); o.add(p[2]); o.add(n[0]); o.add(n[1]); o.add(n[2]); o.add(0f); o.add(0f); o.add(0f) }
+        }
+        val axisN = FloatArray(3).also { it[ax] = s * (if (d[ax] != 0) d[ax].toFloat() else 1f) }
+        val top = FloatArray(3).also { it[0] = fx; it[1] = fy; it[2] = fz; it[ax] += axisN[ax] * hgt }
+        for (i in 0 until 6) {
+            val a0 = i * PI.toFloat() / 3f; val a1 = (i + 1) * PI.toFloat() / 3f
+            val b0 = pt(a0, 0f); val b1 = pt(a1, 0f); val t0 = pt(a0, hgt); val t1 = pt(a1, hgt)
+            val mid = (a0 + a1) / 2f
+            val side = FloatArray(3); side[u] = cos(mid); side[v] = sin(mid)
+            tri(b0, b1, t1, side); tri(b0, t1, t0, side); tri(top, t1, t0, axisN); tri(top, t0, t1, axisN)
+        }
+    }
+
+    // ---------------------------------------------------------------- small things
+    private fun colourOf(k: Kind) = when (k) { Kind.BASE -> BASE; Kind.PLATE -> PLATE; Kind.BEAM9 -> STEEL_DARK; else -> STEEL }
+    private fun buf(f: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(max(4, f.size * 4)).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(f); position(0) }
+    private fun program(vs: String, fs: String): Int {
+        fun sh(type: Int, src: String) = GLES20.glCreateShader(type).also {
+            GLES20.glShaderSource(it, src); GLES20.glCompileShader(it)
+            val ok = IntArray(1); GLES20.glGetShaderiv(it, GLES20.GL_COMPILE_STATUS, ok, 0)
+            if (ok[0] == 0) a.diary("shader error: " + GLES20.glGetShaderInfoLog(it))
+        }
+        return GLES20.glCreateProgram().also { p -> GLES20.glAttachShader(p, sh(GLES20.GL_VERTEX_SHADER, vs)); GLES20.glAttachShader(p, sh(GLES20.GL_FRAGMENT_SHADER, fs)); GLES20.glLinkProgram(p) }
+    }
+
+    companion object {
+        // Kithe workshop palette: zinc steel, cobalt deck plates, brass bolts, gunmetal base (deliberately not any classic kit's colours)
+        val STEEL = floatArrayOf(0.70f, 0.72f, 0.76f)
+        val STEEL_DARK = floatArrayOf(0.56f, 0.59f, 0.64f)
+        val PLATE = floatArrayOf(0.20f, 0.40f, 0.70f)
+        val BASE = floatArrayOf(0.26f, 0.29f, 0.34f)
+        val BOLT = floatArrayOf(0.78f, 0.62f, 0.30f)
+        val TABLE = floatArrayOf(0.30f, 0.24f, 0.19f)
+        val GHOST = floatArrayOf(0.45f, 0.95f, 0.65f)
+        val GOAL = floatArrayOf(1.0f, 0.80f, 0.30f)
+        val GOAL_OK = floatArrayOf(0.40f, 1.0f, 0.55f)
+
+        const val MESH_VS = """
+            attribute vec3 p; attribute vec3 n; attribute vec3 u;
+            uniform mat4 uMVP; uniform mat4 uM;
+            varying vec3 vN; varying vec3 vU; varying vec3 vW;
+            void main(){ vN = mat3(uM) * n; vU = u; vW = (uM * vec4(p, 1.0)).xyz; gl_Position = uMVP * vec4(p, 1.0); }
+        """
+        const val MESH_FS = """
+            precision mediump float;
+            varying vec3 vN; varying vec3 vU; varying vec3 vW;
+            uniform vec3 uCol; uniform float uA; uniform vec3 uEye; uniform float uHi;
+            void main(){
+                vec3 n = normalize(vN);
+                vec3 L = normalize(vec3(0.35, 0.85, 0.45));
+                float dif = max(dot(n, L), 0.0);
+                vec3 V = normalize(uEye - vW);
+                vec3 Hh = normalize(L + V);
+                float spec = pow(max(dot(n, Hh), 0.0), 36.0);
+                vec3 c = uCol * (0.36 + 0.64 * dif) + vec3(0.5) * spec;
+                c *= 0.95 + 0.05 * sin(vU.x * 90.0 + vU.y * 2.0);
+                if (vU.z > 0.5) {
+                    vec2 f = fract(vU.xy) - 0.5; float d = length(f);
+                    float hole = 1.0 - smoothstep(0.16, 0.2, d);
+                    float rim = smoothstep(0.17, 0.21, d) * (1.0 - smoothstep(0.21, 0.27, d));
+                    c = mix(c, vec3(0.04, 0.04, 0.05), hole); c += rim * 0.10;
+                }
+                c += uHi * vec3(0.30, 0.20, 0.02);
+                gl_FragColor = vec4(c, uA);
+            }
+        """
+    }
+}

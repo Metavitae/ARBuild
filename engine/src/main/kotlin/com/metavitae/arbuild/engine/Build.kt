@@ -1,0 +1,246 @@
+package com.metavitae.arbuild.engine
+
+import kotlin.math.abs
+import kotlin.math.floor
+
+/**
+ * The workshop: a square metal base on the table and the pieces bolted to it.
+ * Everything lives on a grid of "holes": one hole = one cell = [Build.HOLE_M] metres (1.6 cm).
+ * The base fills the bottom layer (y = 0); building starts at y = 1.
+ */
+enum class Axis(val dx: Int, val dy: Int, val dz: Int) { X(1, 0, 0), Y(0, 1, 0), Z(0, 0, 1) }
+
+enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: Float) {
+    BEAM3("Beam 3", 3, 1, 1f),
+    BEAM5("Beam 5", 5, 1, 1f),
+    BEAM9("Beam 9", 9, 1, 1f),
+    PLATE("Plate", 5, 3, 0.55f),     // a flanged deck plate, 5 x 3 holes, always lies flat
+    BASE("Base", Build.N, Build.N, 0.6f);
+
+    val flatOnly get() = this == PLATE || this == BASE
+}
+
+class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val axis: Axis) {
+    /** size in cells along x, y, z */
+    val size: IntArray = when {
+        kind.flatOnly -> if (axis == Axis.Z) intArrayOf(kind.wid, 1, kind.len) else intArrayOf(kind.len, 1, kind.wid)
+        else -> intArrayOf(if (axis == Axis.X) kind.len else 1, if (axis == Axis.Y) kind.len else 1, if (axis == Axis.Z) kind.len else 1)
+    }
+    val cellCount get() = size[0] * size[1] * size[2]
+    val mass get() = cellCount * kind.massPerCell
+    fun cells(): List<IntArray> {
+        val out = ArrayList<IntArray>(cellCount)
+        for (i in 0 until size[0]) for (j in 0 until size[1]) for (k in 0 until size[2]) out.add(intArrayOf(x + i, y + j, z + k))
+        return out
+    }
+    fun contains(cx: Int, cy: Int, cz: Int) = cx >= x && cx < x + size[0] && cy >= y && cy < y + size[1] && cz >= z && cz < z + size[2]
+    /** centre in cell units */
+    fun centre() = floatArrayOf(x + size[0] / 2f, y + size[1] / 2f, z + size[2] / 2f)
+    val top get() = y + size[1]
+}
+
+/** a bolt through the shared face of two neighbouring cells, one in piece a, one in piece b */
+data class Bolt(val a: Int, val b: Int, val ax: Int, val ay: Int, val az: Int, val bx: Int, val by: Int, val bz: Int) {
+    fun same(o: Bolt) = (ax == o.ax && ay == o.ay && az == o.az && bx == o.bx && by == o.by && bz == o.bz) ||
+        (ax == o.bx && ay == o.by && az == o.bz && bx == o.ax && by == o.ay && bz == o.az)
+}
+
+class Hit(val x: Int, val y: Int, val z: Int, val nx: Int, val ny: Int, val nz: Int, val piece: Int, val t: Float)
+
+class Build {
+    companion object {
+        const val N = 12          // the base is 12 x 12 holes (about 19 cm square)
+        const val H = 28          // tallest allowed build, in holes
+        const val HOLE_M = 0.016f // one hole step in metres
+        const val BASE_ID = 0
+    }
+
+    val pieces = ArrayList<Piece>()
+    val bolts = ArrayList<Bolt>()
+    private val occ = HashMap<Int, Int>()
+    private var nextId = 1
+
+    init { reset() }
+
+    fun reset() {
+        pieces.clear(); bolts.clear(); occ.clear(); nextId = 1
+        add(Piece(BASE_ID, Kind.BASE, 0, 0, 0, Axis.X))
+    }
+
+    private fun key(x: Int, y: Int, z: Int) = (x + 64) or ((y + 64) shl 8) or ((z + 64) shl 16)
+    fun at(x: Int, y: Int, z: Int): Int? = occ[key(x, y, z)]
+    fun piece(id: Int) = pieces.firstOrNull { it.id == id }
+    private fun inBounds(x: Int, y: Int, z: Int) = x in 0 until N && z in 0 until N && y in 0 until H
+
+    private fun add(p: Piece) { pieces.add(p); for (c in p.cells()) occ[key(c[0], c[1], c[2])] = p.id }
+
+    fun fits(p: Piece) = p.cells().all { inBounds(it[0], it[1], it[2]) && at(it[0], it[1], it[2]) == null }
+
+    /**
+     * Where would a [kind] lying along [axis] go if it must cover the cell (ax, ay, az)?
+     * Standing beams grow upward from that cell; flat pieces centre on it, sliding over if needed.
+     */
+    fun proposal(kind: Kind, axis: Axis, ax: Int, ay: Int, az: Int): Piece? {
+        val probe = Piece(-1, kind, 0, 0, 0, axis)
+        val sx = probe.size[0]; val sz = probe.size[2]; val sy = probe.size[1]
+        val offs = ArrayList<IntArray>()
+        for (i in 0 until sx) for (k in 0 until sz) for (j in 0 until sy) offs.add(intArrayOf(i, j, k))
+        // standing pieces: bottom first; everything else: centred first
+        offs.sortBy { o -> abs(o[0] - (sx - 1) / 2f) + abs(o[2] - (sz - 1) / 2f) + o[1] * 100f }
+        for (o in offs) {
+            val p = Piece(-1, kind, ax - o[0], ay - o[1], az - o[2], axis)
+            if (fits(p) && rests(p)) return p
+        }
+        return null
+    }
+
+    /** a new piece must touch something already there (no floating in the air) */
+    private fun rests(p: Piece): Boolean {
+        for (c in p.cells()) for (d in DIRS) {
+            val o = at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: continue
+            if (o != p.id) return true
+        }
+        return false
+    }
+
+    fun place(kind: Kind, axis: Axis, ax: Int, ay: Int, az: Int): Piece? {
+        val pr = proposal(kind, axis, ax, ay, az) ?: return null
+        val p = Piece(nextId++, kind, pr.x, pr.y, pr.z, axis)
+        add(p); return p
+    }
+
+    fun placeExact(kind: Kind, axis: Axis, x: Int, y: Int, z: Int): Piece? {
+        val p = Piece(nextId, kind, x, y, z, axis)
+        if (!fits(p)) return null
+        nextId++; add(p); return p
+    }
+
+    fun remove(id: Int): Boolean {
+        if (id == BASE_ID) return false
+        val p = piece(id) ?: return false
+        pieces.remove(p); for (c in p.cells()) occ.remove(key(c[0], c[1], c[2]))
+        bolts.removeAll { it.a == id || it.b == id }
+        return true
+    }
+
+    /**
+     * A bolt where the player tapped (cell of piece A, face normal n pointing at the player).
+     * It goes in through that hole: first choice the piece straight behind, then the piece
+     * underneath, then any other neighbour of that cell not yet bolted there.
+     */
+    fun boltAt(h: Hit): Bolt? {
+        val a = at(h.x, h.y, h.z) ?: return null
+        val order = ArrayList<IntArray>()
+        order.add(intArrayOf(-h.nx, -h.ny, -h.nz)); order.add(intArrayOf(0, -1, 0))
+        for (d in DIRS) order.add(d)
+        // straight through a beam along its length: walk to its far end first
+        for (d in order) {
+            var cx = h.x; var cy = h.y; var cz = h.z
+            var steps = 0
+            while (at(cx + d[0], cy + d[1], cz + d[2]) == a && steps < 30) { cx += d[0]; cy += d[1]; cz += d[2]; steps++ }
+            val b = at(cx + d[0], cy + d[1], cz + d[2]) ?: continue
+            if (b == a) continue
+            val bolt = Bolt(a, b, cx, cy, cz, cx + d[0], cy + d[1], cz + d[2])
+            if (bolts.any { it.same(bolt) }) continue
+            bolts.add(bolt); return bolt
+        }
+        return null
+    }
+
+    /** bolt every touching pair once (used by the demo build and tests) */
+    fun boltAllTouching(): Int {
+        var n = 0
+        for (p in pieces.toList()) for (c in p.cells()) for (d in DIRS) {
+            val b = at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: continue
+            if (b == p.id || bolts.any { (it.a == p.id && it.b == b) || (it.a == b && it.b == p.id) }) continue
+            bolts.add(Bolt(p.id, b, c[0], c[1], c[2], c[0] + d[0], c[1] + d[1], c[2] + d[2])); n++
+        }
+        return n
+    }
+
+    fun boltCount(id: Int) = bolts.count { it.a == id || it.b == id }
+
+    /** bolted groups (pieces joined by bolts move as one rigid body) */
+    fun groups(): List<List<Piece>> {
+        val parent = HashMap<Int, Int>()
+        fun find(i: Int): Int { var r = i; while (parent[r] != r) r = parent[r]!!; return r }
+        for (p in pieces) parent[p.id] = p.id
+        for (b in bolts) { val ra = find(b.a); val rb = find(b.b); if (ra != rb) parent[ra] = rb }
+        return pieces.groupBy { find(it.id) }.values.toList()
+    }
+
+    /** how high the build reaches above the base, in holes */
+    fun height(): Int = pieces.filter { it.id != BASE_ID }.maxOfOrNull { it.top - 1 } ?: 0
+
+    /** the tallest plate's top, above the base, in holes (0 when there is none) */
+    fun deckHeight(): Int = pieces.filter { it.kind == Kind.PLATE }.maxOfOrNull { it.top - 1 } ?: 0
+
+    /**
+     * The ray from the eye, in cell units, to the first piece it meets.
+     * Grid walk (Amanatides & Woo): steps cell by cell, never misses one.
+     */
+    fun pick(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Hit? {
+        // clip to the building box first
+        var t0 = 0f; var t1 = 1e6f
+        val o = floatArrayOf(ox, oy, oz); val d = floatArrayOf(dx, dy, dz)
+        val hi = floatArrayOf(N.toFloat(), H.toFloat(), N.toFloat())
+        var enterAxis = -1
+        for (k in 0..2) {
+            if (abs(d[k]) < 1e-9f) { if (o[k] < 0f || o[k] > hi[k]) return null; continue }
+            var a = (0f - o[k]) / d[k]; var b = (hi[k] - o[k]) / d[k]
+            if (a > b) { val s = a; a = b; b = s }
+            if (a > t0) { t0 = a; enterAxis = k }
+            if (b < t1) t1 = b
+            if (t0 > t1) return null
+        }
+        val eps = 1e-4f
+        val p = FloatArray(3) { o[it] + d[it] * (t0 + eps) }
+        val c = IntArray(3) { floor(p[it]).toInt().coerceIn(0, hi[it].toInt() - 1) }
+        val step = IntArray(3) { if (d[it] > 0) 1 else -1 }
+        val tMax = FloatArray(3); val tDelta = FloatArray(3)
+        for (k in 0..2) {
+            if (abs(d[k]) < 1e-9f) { tMax[k] = Float.MAX_VALUE; tDelta[k] = Float.MAX_VALUE; continue }
+            val edge = if (step[k] > 0) c[k] + 1f else c[k].toFloat()
+            tMax[k] = (edge - o[k]) / d[k]; tDelta[k] = abs(1f / d[k])
+        }
+        var lastAxis = enterAxis
+        var t = t0
+        while (t <= t1 + eps) {
+            val id = at(c[0], c[1], c[2])
+            if (id != null) {
+                val n = IntArray(3)
+                if (lastAxis >= 0) n[lastAxis] = -step[lastAxis] else n[1] = 1
+                return Hit(c[0], c[1], c[2], n[0], n[1], n[2], id, t)
+            }
+            val k = if (tMax[0] < tMax[1]) (if (tMax[0] < tMax[2]) 0 else 2) else (if (tMax[1] < tMax[2]) 1 else 2)
+            t = tMax[k]; c[k] += step[k]; tMax[k] += tDelta[k]; lastAxis = k
+            if (c[k] < 0 || c[k] >= hi[k].toInt()) return null
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------ saving (a short text line)
+    fun save(): String = buildString {
+        for (p in pieces) if (p.id != BASE_ID) append("P ${p.id} ${p.kind.name} ${p.x} ${p.y} ${p.z} ${p.axis.name};")
+        for (b in bolts) append("B ${b.a} ${b.b} ${b.ax} ${b.ay} ${b.az} ${b.bx} ${b.by} ${b.bz};")
+    }
+
+    fun load(s: String): Boolean = runCatching {
+        reset()
+        var maxId = 0
+        for (part in s.split(';')) {
+            val f = part.trim().split(' ')
+            if (f.size < 2) continue
+            when (f[0]) {
+                "P" -> { val p = Piece(f[1].toInt(), Kind.valueOf(f[2]), f[3].toInt(), f[4].toInt(), f[5].toInt(), Axis.valueOf(f[6]))
+                         if (fits(p)) { add(p); maxId = maxOf(maxId, p.id) } }
+                "B" -> { val v = f.drop(1).map { it.toInt() }
+                         if (piece(v[0]) != null && piece(v[1]) != null) bolts.add(Bolt(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])) }
+            }
+        }
+        nextId = maxId + 1
+        true
+    }.getOrElse { reset(); false }
+}
+
+val DIRS = arrayOf(intArrayOf(1, 0, 0), intArrayOf(-1, 0, 0), intArrayOf(0, 1, 0), intArrayOf(0, -1, 0), intArrayOf(0, 0, 1), intArrayOf(0, 0, -1))
