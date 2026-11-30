@@ -240,9 +240,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.sound(Sfx.TICK, 0.9f, 0.5f); changed()
     }
     fun startOver() = post { if (phase == Phase.TEST) endTest(); build.reset(); undo.clear(); rebuildAll(); changed(); a.diary("start over") }
-    fun loadDemo() = post {
+    fun loadDemo(bolted: Boolean = true) = post {
         if (phase == Phase.TEST) endTest()
-        com.metavitae.arbuild.engine.Demo.tower(build); undo.clear(); rebuildAll(); changed()
+        com.metavitae.arbuild.engine.Demo.tower(build, bolted); undo.clear(); rebuildAll(); changed()
         if (phase == Phase.PLACING && !arOn) phase = Phase.BUILD
         a.diary("demo tower loaded: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts")
     }
@@ -294,7 +294,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     // ---------------------------------------------------------------- the POCO: its own workbench
     private fun orbitFrame(): Boolean {
         Matrix.perspectiveM(proj, 0, 50f, w / h.toFloat(), 0.02f, 20f)
-        val r = 0.62f; val ty = 0.09f
+        val r = 0.70f; val ty = 0.11f
         val ex = r * cos(orbitPitch) * sin(orbitYaw); val ey = ty + r * sin(orbitPitch); val ez = r * cos(orbitPitch) * cos(orbitYaw)
         Matrix.setLookAtM(viewM, 0, ex, ey, ez, 0f, ty, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)

@@ -150,7 +150,7 @@ class GameActivity : Activity() {
         if (intent.getBooleanExtra("demo", false)) {
             // used by the automatic check: a ready tower, then the shake test
             card.visibility = View.GONE
-            stage?.loadDemo()
+            stage?.loadDemo(!intent.getBooleanExtra("loose", false))
             ui.postDelayed({ stage?.startTest() }, intent.getLongExtra("testAfterMs", 2500L))
         }
         if (arOn) hint(H_SEARCH)

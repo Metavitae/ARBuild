@@ -23,6 +23,7 @@ class Sfx(ctx: Context) {
     private val pool = SoundPool.Builder().setMaxStreams(8)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
     private val ids = IntArray(6)
+    private val rnd = Random(7)   // before init: the recipes below use it
 
     init {
         val dir = File(ctx.cacheDir, "sfx1").apply { mkdirs() }
@@ -38,7 +39,6 @@ class Sfx(ctx: Context) {
     fun release() = pool.release()
 
     // ---------------------------------------------------------------- the recipes
-    private val rnd = Random(7)
     private fun buf(sec: Float) = FloatArray((sec * SR).toInt())
     /** a struck metal piece: partials of a free bar (ratios 1, 2.76, 5.40, 8.93) */
     private fun strike(o: FloatArray, at: Float, f0: Float, amp: Float, decay: Float) {
