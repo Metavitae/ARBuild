@@ -19,7 +19,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.ar.core.ArCoreApk
@@ -32,12 +31,13 @@ import com.metavitae.arbuild.engine.Verdict
 import java.util.Locale
 
 /**
- * AR Build (working name) 0.1.0: one screen.
+ * AR Build (working name) 0.2.0: one screen, with a guided first build.
  * Top: the mission and how close you are. Bottom: the pieces, the bolt, turn, undo, shake test.
  * Your build is saved on the phone after every change.
  */
 class GameActivity : Activity() {
     companion object {
+        const val G_BASE = 0; const val G_TOOL9 = 1; const val G_PLACED = 2; const val G_TOOLBOLT = 3; const val G_BOLTED = 4; const val G_TEST = 5
         const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5
         val STEEL = Color.rgb(150, 190, 230); val BRASS = Color.rgb(232, 182, 90); val INK = Color.argb(215, 12, 15, 22)
     }
@@ -120,11 +120,13 @@ class GameActivity : Activity() {
         // ---- bottom: tools
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(10)); background = round(INK, Color.argb(60, 150, 190, 230), 22) }
         tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((k, label) in listOf(Kind.BEAM3 to T("Beam 3", "Viga 3"), Kind.BEAM5 to T("Beam 5", "Viga 5"), Kind.BEAM9 to T("Beam 9", "Viga 9"), Kind.PLATE to T("Plate", "Placa"), null to T("Bolt", "Perno"))) {
+        for ((k, label) in listOf(Kind.BEAM3 to T("Short beam", "Viga corta"), Kind.BEAM5 to T("Beam", "Viga"), Kind.BEAM9 to T("Long beam", "Viga larga"), Kind.PLATE to T("Plate", "Placa"), null to T("Bolt", "Perno"))) {
             val bt = chip(label) { pickTool(k) }
-            toolBtns.add(k to bt); tools.addView(bt, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), 0, dp(3), 0) })
+            bt.setPadding(dp(4), dp(10), dp(4), dp(10)); bt.textSize = 13f; bt.maxLines = 2
+            // five equal buttons that always fit the screen (Bolt was cut off on narrow phones)
+            toolBtns.add(k to bt); tools.addView(bt, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
-        bottom.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tools) })
+        bottom.addView(tools, LinearLayout.LayoutParams(-1, -2))
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
         turnBtn = chip("") { turn() }
         val undoBtn = chip(T("Undo", "Deshacer")) { stage?.doUndo() }
@@ -146,7 +148,8 @@ class GameActivity : Activity() {
 
         pickTool(Kind.BEAM9)
         onBuildChanged(build.save(), build.pieces.size - 1, build.bolts.size, build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 }, build.height(), build.deckHeight())
-        if (!prefs.getBoolean("seen_help", false)) showHelp()
+        // first time: a guided first build, one step at a time (the SSGP "guided lap" idea)
+        if (!prefs.getBoolean("guided", false) && !intent.getBooleanExtra("demo", false)) startGuide()
         if (intent.getBooleanExtra("demo", false)) {
             // used by the automatic check: a ready tower, then the shake test
             card.visibility = View.GONE
@@ -183,6 +186,7 @@ class GameActivity : Activity() {
         for ((kk, bt) in toolBtns) { val on = kk == k; bt.isSelected = on; styleChip(bt, on, kk == null) }
         sfx.play(Sfx.TICK, 1.3f, 0.35f)
         updateTurn()
+        guide(if (k == null) G_TOOLBOLT else if (k == Kind.BEAM9) G_TOOL9 else -1)
         if (k == null) hintText(T("Tap where two pieces meet to bolt them. Loose pieces glow orange.", "Toca donde se juntan dos piezas para atornillarlas. Las sueltas brillan naranja."))
         else hint(H_NONE)
     }
@@ -232,7 +236,7 @@ class GameActivity : Activity() {
         hintView.text = t ?: ""; hintView.visibility = if (t == null) View.GONE else View.VISIBLE
         if (t != null && lastHint != H_SEARCH && lastHint != H_TAP_BASE && lastHint != H_LOST) ui.postDelayed(hideHint, 3500)
     }
-    fun onBasePlaced() = runOnUiThread { lastHint = H_NONE; hintText(T("Touch the base to place a piece. Slide to aim, lift to fix it.", "Toca la base para poner una pieza. Desliza para apuntar, suelta para fijarla.")) }
+    fun onBasePlaced() = runOnUiThread { guide(G_BASE); lastHint = H_NONE; hintText(T("Touch the base to place a piece. Slide to aim, lift to fix it.", "Toca la base para poner una pieza. Desliza para apuntar, suelta para fijarla.")) }
 
     fun onBuildChanged(save: String, pieces: Int, bolts: Int, loose: Int, height: Int, deck: Int) {
         prefs.edit().putString("build", save).apply()
@@ -243,7 +247,7 @@ class GameActivity : Activity() {
             missionLine.text = "$deckTxt · " + T("$pieces pieces, $bolts bolts", "$pieces piezas, $bolts pernos") + (if (loose > 0) T(" · $loose loose", " · $loose sueltas") else "")
         }
     }
-    fun onTestStarted() = runOnUiThread { testBtn.alpha = 0.4f; hintText(T("Shaking the table…", "Sacudiendo la mesa…")) }
+    fun onTestStarted() = runOnUiThread { guide(G_TEST); testBtn.alpha = 0.4f; hintText(T("Shaking the table…", "Sacudiendo la mesa…")) }
 
     fun onTestOver(v: Verdict, passed: Boolean) = runOnUiThread {
         testBtn.alpha = 1f; hintView.visibility = View.GONE
@@ -260,7 +264,7 @@ class GameActivity : Activity() {
             card.addView(text(m.missing(build)?.let { T("…but the mission needs more: ", "…pero la misión pide más: ") + it } ?: "", 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         } else {
             card.addView(text(T("It fell", "Se cayó"), 22f, Color.WHITE))
-            card.addView(text(T("${v.fell.size} pieces moved or tipped. ", "${v.fell.size} piezas se movieron o volcaron. ") + T("Loose pieces only rest on each other: bolt them, so the tower acts as one solid body.", "Las piezas sueltas solo se apoyan: atorníllalas para que la torre sea un solo cuerpo sólido."), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+            card.addView(text((if (v.fell.size == 1) T("1 piece moved or tipped. ", "1 pieza se movió o volcó. ") else T("${v.fell.size} pieces moved or tipped. ", "${v.fell.size} piezas se movieron o volcaron. ")) + T("Loose pieces only rest on each other: bolt them, so the tower acts as one solid body.", "Las piezas sueltas solo se apoyan: atorníllalas para que la torre sea un solo cuerpo sólido."), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         }
         card.addView(text(m.lesson.let { T(it, "Una pila de metal suelto se cae al sacudirse. Los pernos convierten muchas piezas en un solo cuerpo sólido, y una base ancha y pesada lo mantiene en pie.") }, 12f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(12), 0, dp(16)) })
         card.addView(button(T("Back to building", "Volver a construir")) { card.visibility = View.GONE; stage?.backToBuilding() })
@@ -285,6 +289,58 @@ class GameActivity : Activity() {
         card.addView(button(T("Build", "Construir")) { card.visibility = View.GONE; prefs.edit().putBoolean("seen_help", true).apply() })
         card.addView(text(T("Start over", "Empezar de nuevo"), 13f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; stage?.startOver() } })
         card.visibility = View.VISIBLE
+    }
+
+    // ---------------------------------------------------------------- the guided first build
+    private var guideStep = -1
+    private var guideView: LinearLayout? = null
+    private var pulse: android.animation.ValueAnimator? = null
+    private class Step(val waitFor: Int, val text: String, val target: () -> View?)
+    private val steps by lazy { listOfNotNull(
+        if (arOn) Step(G_BASE, T("Point the phone at a table and tap the screen: the metal base lands there.", "Apunta el teléfono a una mesa y toca la pantalla: la base de metal aparece ahí.")) { null } else null,
+        Step(G_TOOL9, T("Tap “Long beam”.", "Toca “Viga larga”.")) { toolBtns.first { it.first == Kind.BEAM9 }.second },
+        Step(G_PLACED, T("Touch the base and hold: a see-through beam follows your finger. Lift your finger to place it.", "Toca la base y mantén: una viga transparente sigue tu dedo. Suelta para colocarla.")) { null },
+        Step(G_TOOLBOLT, T("Loose pieces just rest. Tap “Bolt”.", "Las piezas sueltas solo se apoyan. Toca “Perno”.")) { toolBtns.first { it.first == null }.second },
+        Step(G_BOLTED, T("Tap the bottom of your beam: a bolt joins it to the base.", "Toca la parte de abajo de tu viga: un perno la une a la base.")) { null },
+        Step(G_TEST, T("Press “Shake test”: the table shakes for real. Does it stand?", "Presiona “Prueba de sacudida”: la mesa se sacude de verdad. ¿Se mantiene?")) { testBtn },
+    ) }
+    private fun startGuide() { guideStep = 0; showStep() }
+    fun guide(event: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { runOnUiThread { guide(event) }; return }
+        if (guideStep < 0 || guideStep >= steps.size) return
+        if (steps[guideStep].waitFor != event) return
+        sfx.play(Sfx.TICK, 1.5f, 0.3f)
+        guideStep++
+        if (guideStep >= steps.size) endGuide(true) else showStep()
+    }
+    private fun showStep() {
+        val st = steps[guideStep]
+        val v = guideView ?: LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = round(Color.argb(225, 40, 32, 16), BRASS, 18)
+            root.addView(this, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(12), dp(86), dp(12), 0) })
+            guideView = this
+        }
+        v.removeAllViews()
+        v.addView(text(T("First build · step ${guideStep + 1} of ${steps.size}", "Primera construcción · paso ${guideStep + 1} de ${steps.size}"), 11f, BRASS).apply { gravity = Gravity.START })
+        v.addView(text(st.text, 15f, Color.WHITE).apply { gravity = Gravity.START; setPadding(0, dp(3), 0, dp(4)) })
+        v.addView(text(T("Skip", "Saltar"), 12f, Color.argb(170, 255, 255, 255)).apply { gravity = Gravity.END; setOnClickListener { endGuide(false) } })
+        v.visibility = View.VISIBLE
+        pulse?.cancel(); toolBtns.forEach { it.second.scaleX = 1f; it.second.scaleY = 1f }; testBtn.scaleX = 1f; testBtn.scaleY = 1f
+        val t = st.target() ?: return
+        pulse = android.animation.ValueAnimator.ofFloat(1f, 1.14f).apply {
+            duration = 520; repeatMode = android.animation.ValueAnimator.REVERSE; repeatCount = android.animation.ValueAnimator.INFINITE
+            addUpdateListener { val s = it.animatedValue as Float; t.scaleX = s; t.scaleY = s }
+            start()
+        }
+    }
+    private fun endGuide(finished: Boolean) {
+        pulse?.cancel(); pulse = null
+        toolBtns.forEach { it.second.scaleX = 1f; it.second.scaleY = 1f }; testBtn.scaleX = 1f; testBtn.scaleY = 1f
+        guideView?.visibility = View.GONE; guideStep = -1
+        prefs.edit().putBoolean("guided", true).putBoolean("seen_help", true).apply()
+        diary(if (finished) "guided first build finished" else "guided first build skipped")
+        if (finished) ui.postDelayed({ hintText(T("Now the mission: put a plate 12 holes up. The yellow frame shows the height.", "Ahora la misión: pon una placa a 12 agujeros de altura. El marco amarillo marca la altura.")) }, 6500)
     }
 
     // ---------------------------------------------------------------- small views

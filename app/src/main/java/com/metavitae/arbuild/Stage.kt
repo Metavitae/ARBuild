@@ -221,6 +221,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - p.kind.len) / 9f, 0.9f); a.buzz(14)
         a.diary("placed ${p.kind.label} #${p.id} at ${p.x},${p.y},${p.z} ${p.axis} · height ${build.height()} · deck ${build.deckHeight()}")
         changed()
+        a.guide(GameActivity.G_PLACED)
     }
     private fun bolt(hit: Hit) {
         val b = build.boltAt(hit)
@@ -229,6 +230,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25)
         a.diary("bolted #${b.a} to #${b.b} · ${build.bolts.size} bolts")
         changed()
+        a.guide(GameActivity.G_BOLTED)
     }
 
     fun doUndo() = post {

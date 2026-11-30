@@ -10,8 +10,10 @@ android {
         applicationId = "com.metavitae.arbuild"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        // phone-only build (-Pphone): arm64 only, small enough for Drive uploads
+        if (project.hasProperty("phone")) ndk { abiFilters += listOf("arm64-v8a") }
     }
     // Test-only key (not a release key) kept in the repo so every build installs over the last one.
     signingConfigs {
