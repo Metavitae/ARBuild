@@ -291,7 +291,7 @@ class GameActivity : Activity() {
             card.addView(text(T("…but the mission needs more: ", "…pero la misión pide más: ") + (T(m.missing(build, false) ?: "", m.missing(build, true) ?: "")), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         } else {
             val dropped = v.loadHeld == false
-            card.addView(text(if (dropped) T("The block fell through", "El bloque se cayó") else T("It fell", "Se cayó"), 22f, Color.WHITE))
+            card.addView(text(if (dropped) T("The block fell off", "El bloque se cayó") else T("It fell", "Se cayó"), 22f, Color.WHITE))
             val why = when {
                 v.fell.isEmpty() -> ""
                 v.fell.size == 1 -> T("1 piece moved or tipped. ", "1 pieza se movió o volcó. ")
