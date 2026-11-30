@@ -43,7 +43,17 @@ class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val
 data class Bolt(val a: Int, val b: Int, val ax: Int, val ay: Int, val az: Int, val bx: Int, val by: Int, val bz: Int) {
     fun same(o: Bolt) = (ax == o.ax && ay == o.ay && az == o.az && bx == o.bx && by == o.by && bz == o.bz) ||
         (ax == o.bx && ay == o.by && az == o.bz && bx == o.ax && by == o.ay && bz == o.az)
+    /** the bolt's line: 0 = x, 1 = y, 2 = z (it goes straight through the shared face) */
+    val axis get() = if (ax != bx) 0 else if (ay != by) 1 else 2
+    /** the middle of the shared face, in cell units */
+    val px get() = (ax + bx) / 2f + 0.5f
+    val py get() = (ay + by) / 2f + 0.5f
+    val pz get() = (az + bz) / 2f + 0.5f
 }
+
+/** a single-bolt pivot between two solid groups (indexes into [Joints.groups]) */
+class Hinge(val a: Int, val b: Int, val px: Float, val py: Float, val pz: Float, val axis: Int, val bolt: Bolt)
+class Joints(val groups: List<List<Piece>>, val hinges: List<Hinge>)
 
 class Hit(val x: Int, val y: Int, val z: Int, val nx: Int, val ny: Int, val nz: Int, val piece: Int, val t: Float)
 
@@ -160,14 +170,53 @@ class Build {
 
     fun boltCount(id: Int) = bolts.count { it.a == id || it.b == id }
 
-    /** bolted groups (pieces joined by bolts move as one rigid body) */
-    fun groups(): List<List<Piece>> {
+    /**
+     * How the bolts hold things together, like real ones:
+     * - two or more bolts between the same pieces lock them solid (they cannot turn);
+     * - a single bolt is a pivot: the pieces can swing about the bolt's line, like a hinge.
+     * Solid groups joined to each other through bolts in different places also lock solid.
+     */
+    fun joints(): Joints {
         val parent = HashMap<Int, Int>()
-        fun find(i: Int): Int { var r = i; while (parent[r] != r) r = parent[r]!!; return r }
         for (p in pieces) parent[p.id] = p.id
-        for (b in bolts) { val ra = find(b.a); val rb = find(b.b); if (ra != rb) parent[ra] = rb }
-        return pieces.groupBy { find(it.id) }.values.toList()
+        fun find(i: Int): Int { var r = i; while (parent[r] != r) r = parent[r]!!; return r }
+        fun union(a: Int, b: Int) { val ra = find(a); val rb = find(b); if (ra != rb) parent[ra] = rb }
+        fun between(): HashMap<Pair<Int, Int>, MutableList<Bolt>> {
+            val m = LinkedHashMap<Pair<Int, Int>, MutableList<Bolt>>()
+            for (bo in bolts) {
+                val ra = find(bo.a); val rb = find(bo.b)
+                if (ra != rb) m.getOrPut(minOf(ra, rb) to maxOf(ra, rb)) { ArrayList() }.add(bo)
+            }
+            return m
+        }
+        var changed = true
+        while (changed) {
+            changed = false
+            for ((k, l) in between()) if (l.size >= 2 && !onOneLine(l)) { union(k.first, k.second); changed = true; break }
+        }
+        val roots = pieces.map { find(it.id) }.distinct()
+        val index = HashMap<Int, Int>(); roots.forEachIndexed { i, r -> index[r] = i }
+        val groups = roots.map { r -> pieces.filter { find(it.id) == r } }
+        val hinges = between().map { (k, l) ->
+            val b = l[0]
+            Hinge(index[k.first]!!, index[k.second]!!, b.px, b.py, b.pz, b.axis, b)
+        }
+        return Joints(groups, hinges)
     }
+
+    /** bolts that all sit on one straight line along their own direction act as one pivot */
+    private fun onOneLine(l: List<Bolt>): Boolean {
+        val k = l[0].axis
+        if (l.any { it.axis != k }) return false
+        val c0 = floatArrayOf(l[0].px, l[0].py, l[0].pz)
+        return l.all { b -> val c = floatArrayOf(b.px, b.py, b.pz); (0..2).all { it == k || abs(c[it] - c0[it]) < 1e-3f } }
+    }
+
+    /** solid groups only (pieces locked together); see [joints] for the pivots */
+    fun groups(): List<List<Piece>> = joints().groups
+
+    /** true when pieces a and b are locked solid together (not just pivoting) */
+    fun locked(a: Int, b: Int): Boolean = joints().groups.any { g -> g.any { it.id == a } && g.any { it.id == b } }
 
     /** how high the build reaches above the base, in holes */
     fun height(): Int = pieces.filter { it.id != BASE_ID }.maxOfOrNull { it.top - 1 } ?: 0

@@ -31,7 +31,8 @@ import com.metavitae.arbuild.engine.Verdict
 import java.util.Locale
 
 /**
- * AR Build (working name) 0.2.0: one screen, with a guided first build.
+ * AR Build (working name) 0.3.0: one screen, a guided first build, and two missions (tower, bridge).
+ * Bolts work like real ones: one bolt is a pivot, two bolts lock a joint solid.
  * Top: the mission and how close you are. Bottom: the pieces, the bolt, turn, undo, shake test.
  * Your build is saved on the phone after every change.
  */
@@ -61,6 +62,9 @@ class GameActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("arbuild", MODE_PRIVATE) }
     private lateinit var sfx: Sfx
     private var arOn = false
+    private var mission = Mission.LOOKOUT
+    private fun won(m: Mission) = prefs.getBoolean("won_${m.id}", false)
+    private fun unlocked(m: Mission) = m.number == 1 || won(Mission.ALL[m.number - 2]) || intent.getStringExtra("mission") == m.id
     private var started = false
     private var physicsOk = true
     private val ui = Handler(Looper.getMainLooper())
@@ -74,7 +78,13 @@ class GameActivity : Activity() {
         sfx = Sfx(this)
         root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(19, 22, 28)) }
         setContentView(root)
-        prefs.getString("build", null)?.let { build.load(it) }
+        // each mission keeps its own build (0.2.0 had only one: it becomes the tower's)
+        prefs.getString("build", null)?.let { old -> prefs.edit().putString("build_lookout", old).remove("build").apply() }
+        if (prefs.getBoolean("won1", false)) prefs.edit().putBoolean("won_lookout", true).apply()
+        intent.getStringExtra("mission")?.let { prefs.edit().putString("mission", it).apply() }
+        mission = Mission.byId(prefs.getString("mission", "lookout"))
+        if (!unlocked(mission)) mission = Mission.LOOKOUT
+        prefs.getString("build_${mission.id}", null)?.let { build.load(it) }
         val st = runCatching { ArCoreApk.getInstance().checkAvailability(this) }.getOrDefault(ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE)
         arOn = st == ArCoreApk.Availability.SUPPORTED_INSTALLED && !intent.getBooleanExtra("noar", false)
         diary("AR Build ${BuildConfig.VERSION_NAME} on ${OsBuild.MODEL}: " + (if (arOn) "Google AR" else "workbench view (Google AR: $st)") + " · ${build.pieces.size - 1} saved pieces")
@@ -91,6 +101,7 @@ class GameActivity : Activity() {
         if (started) return
         started = true
         val s = Stage(this, arOn, build); stage = s
+        s.mission = mission
         glv = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2); preserveEGLContextOnPause = true
             setEGLConfigChooser(8, 8, 8, 8, 16, 0)
@@ -103,7 +114,7 @@ class GameActivity : Activity() {
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12))
             background = round(INK, Color.argb(90, 150, 190, 230), 18)
-            setOnClickListener { showHelp() }
+            setOnClickListener { showMissions() }
         }
         missionTitle = text("", 15f, Color.WHITE).apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD }
         missionLine = text("", 13f, Color.argb(220, 255, 255, 255)).apply { gravity = Gravity.START }
@@ -147,13 +158,14 @@ class GameActivity : Activity() {
         root.addView(card, FrameLayout.LayoutParams(dp(310), -2, Gravity.CENTER))
 
         pickTool(Kind.BEAM9)
-        onBuildChanged(build.save(), build.pieces.size - 1, build.bolts.size, build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 }, build.height(), build.deckHeight())
+        onBuildChanged(mission, build.save(), build.pieces.size - 1, build.bolts.size, build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 },
+            build.joints().hinges.size, build.deckHeight(), mission.missing(build, false), mission.missing(build, true))
         // first time: a guided first build, one step at a time (the SSGP "guided lap" idea)
         if (!prefs.getBoolean("guided", false) && !intent.getBooleanExtra("demo", false)) startGuide()
         if (intent.getBooleanExtra("demo", false)) {
             // used by the automatic check: a ready tower, then the shake test
             card.visibility = View.GONE
-            stage?.loadDemo(!intent.getBooleanExtra("loose", false))
+            stage?.loadDemo(if (intent.getBooleanExtra("loose", false)) 0 else intent.getIntExtra("bolts", 2))
             ui.postDelayed({ stage?.startTest() }, intent.getLongExtra("testAfterMs", 2500L))
         }
         if (arOn) hint(H_SEARCH)
@@ -187,7 +199,7 @@ class GameActivity : Activity() {
         sfx.play(Sfx.TICK, 1.3f, 0.35f)
         updateTurn()
         guide(if (k == null) G_TOOLBOLT else if (k == Kind.BEAM9) G_TOOL9 else -1)
-        if (k == null) hintText(T("Tap where two pieces meet to bolt them. Loose pieces glow orange.", "Toca donde se juntan dos piezas para atornillarlas. Las sueltas brillan naranja."))
+        if (k == null) hintText(T("Tap where two pieces meet to bolt them. One bolt lets them turn; two lock them. Loose pieces glow orange.", "Toca donde se juntan dos piezas. Un perno las deja girar; dos las fijan. Las sueltas brillan naranja."))
         else hint(H_NONE)
     }
     private fun turn() {
@@ -238,37 +250,89 @@ class GameActivity : Activity() {
     }
     fun onBasePlaced() = runOnUiThread { guide(G_BASE); lastHint = H_NONE; hintText(T("Touch the base to place a piece. Slide to aim, lift to fix it.", "Toca la base para poner una pieza. Desliza para apuntar, suelta para fijarla.")) }
 
-    fun onBuildChanged(save: String, pieces: Int, bolts: Int, loose: Int, height: Int, deck: Int) {
-        prefs.edit().putString("build", save).apply()
+    fun onBuildChanged(m: Mission, save: String, pieces: Int, bolts: Int, loose: Int, pivots: Int, deck: Int, missing: String?, missingEs: String?) {
+        prefs.edit().putString("build_${m.id}", save).apply()
         runOnUiThread {
-            val m = Mission.LOOKOUT
-            missionTitle.text = T("Mission 1 · ${m.title}", "Misión 1 · Torre mirador") + (if (prefs.getBoolean("won1", false)) "  ★" else "")
-            val deckTxt = if (deck >= m.deck) T("Deck ✓ at $deck holes", "Plataforma ✓ a $deck agujeros") else T("Deck: $deck of ${m.deck} holes high", "Plataforma: $deck de ${m.deck} agujeros")
-            missionLine.text = "$deckTxt · " + T("$pieces pieces, $bolts bolts", "$pieces piezas, $bolts pernos") + (if (loose > 0) T(" · $loose loose", " · $loose sueltas") else "")
+            missionTitle.text = T("Mission ${m.number} · ${m.title}", "Misión ${m.number} · ${m.titleEs}") + (if (won(m)) "  ★" else "") + "  ▾"
+            val goal = if (m == Mission.LOOKOUT) {
+                if (deck >= Mission.LOOKOUT_DECK) T("Deck ✓ at $deck holes", "Plataforma ✓ a $deck agujeros") else T("Deck: $deck of ${Mission.LOOKOUT_DECK} holes high", "Plataforma: $deck de ${Mission.LOOKOUT_DECK} agujeros")
+            } else {
+                if (missing == null) T("Road across ✓", "Camino de lado a lado ✓") else T("Needs ", "Falta ") + T(missing, missingEs ?: missing)
+            }
+            missionLine.text = "$goal · " + T("$pieces pieces, $bolts bolts", "$pieces piezas, $bolts pernos") +
+                (if (loose > 0) T(" · $loose loose", " · $loose sueltas") else "") + (if (pivots > 0) T(" · $pivots pivots", " · $pivots pivotes") else "")
         }
+    }
+    fun onBolted(locked: Boolean) = runOnUiThread {
+        if (guideStep >= 0) return@runOnUiThread
+        hintText(if (locked) T("Locked solid: these pieces can't turn now.", "Fijas: estas piezas ya no pueden girar.")
+                 else T("One bolt is a pivot: they can still turn around it. Add a second bolt in another hole to lock them.", "Un perno es un pivote: aún pueden girar. Pon un segundo perno en otro agujero para fijarlas."))
     }
     fun onTestStarted() = runOnUiThread { guide(G_TEST); testBtn.alpha = 0.4f; hintText(T("Shaking the table…", "Sacudiendo la mesa…")) }
 
     fun onTestOver(v: Verdict, passed: Boolean) = runOnUiThread {
         testBtn.alpha = 1f; hintView.visibility = View.GONE
-        val m = Mission.LOOKOUT
+        val m = mission
         card.removeAllViews()
         if (passed) {
-            val first = !prefs.getBoolean("won1", false)
-            prefs.edit().putBoolean("won1", true).apply()
+            val first = !won(m)
+            prefs.edit().putBoolean("won_${m.id}", true).apply()
+            val next = Mission.ALL.getOrNull(m.number)
             card.addView(text("★", 54f, BRASS))
-            card.addView(text(T("It stood!", "¡Se mantuvo!"), 22f, Color.WHITE))
-            card.addView(text(T("Lookout tower complete.", "Torre mirador completa.") + if (first) T(" Next rung (moving builds) comes in the next version.", " El siguiente nivel (construcciones que se mueven) llega en la próxima versión.") else "", 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+            card.addView(text(if (m == Mission.BRIDGE) T("It held!", "¡Aguantó!") else T("It stood!", "¡Se mantuvo!"), 22f, Color.WHITE))
+            val more = when {
+                !first -> ""
+                next != null -> T(" Mission ${next.number} is open: ${next.title}. Tap the mission at the top to go there.", " Se abrió la misión ${next.number}: ${next.titleEs}. Toca la misión arriba para ir.")
+                else -> T(" The next rung (moving builds) comes in a later version.", " El siguiente nivel (construcciones que se mueven) llega en una próxima versión.")
+            }
+            card.addView(text(T("${m.title} complete.", "${m.titleEs}: completa.") + more, 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         } else if (v.stood) {
             card.addView(text(T("It stood…", "Se mantuvo…"), 22f, Color.WHITE))
-            card.addView(text(m.missing(build)?.let { T("…but the mission needs more: ", "…pero la misión pide más: ") + it } ?: "", 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+            card.addView(text(T("…but the mission needs more: ", "…pero la misión pide más: ") + (T(m.missing(build, false) ?: "", m.missing(build, true) ?: "")), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         } else {
-            card.addView(text(T("It fell", "Se cayó"), 22f, Color.WHITE))
-            card.addView(text((if (v.fell.size == 1) T("1 piece moved or tipped. ", "1 pieza se movió o volcó. ") else T("${v.fell.size} pieces moved or tipped. ", "${v.fell.size} piezas se movieron o volcaron. ")) + T("Loose pieces only rest on each other: bolt them, so the tower acts as one solid body.", "Las piezas sueltas solo se apoyan: atorníllalas para que la torre sea un solo cuerpo sólido."), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+            val dropped = v.loadHeld == false
+            card.addView(text(if (dropped) T("The block fell through", "El bloque se cayó") else T("It fell", "Se cayó"), 22f, Color.WHITE))
+            val why = when {
+                v.fell.isEmpty() -> ""
+                v.fell.size == 1 -> T("1 piece moved or tipped. ", "1 pieza se movió o volcó. ")
+                else -> T("${v.fell.size} pieces moved or tipped. ", "${v.fell.size} piezas se movieron o volcaron. ")
+            }
+            val tip = if (m == Mission.BRIDGE) T("Check the orange (loose) pieces and the joints with only one bolt: they can turn. Two bolts lock a joint.", "Revisa las piezas sueltas (naranja) y las uniones con un solo perno: pueden girar. Dos pernos la fijan.")
+                      else T("Loose pieces only rest on each other: bolt them, so the tower acts as one solid body.", "Las piezas sueltas solo se apoyan: atorníllalas para que la torre sea un solo cuerpo sólido.")
+            card.addView(text(why + tip, 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
         }
-        card.addView(text(m.lesson.let { T(it, "Una pila de metal suelto se cae al sacudirse. Los pernos convierten muchas piezas en un solo cuerpo sólido, y una base ancha y pesada lo mantiene en pie.") }, 12f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(12), 0, dp(16)) })
+        card.addView(text(T(m.lesson, m.lessonEs), 12f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(12), 0, dp(16)) })
         card.addView(button(T("Back to building", "Volver a construir")) { card.visibility = View.GONE; stage?.backToBuilding() })
         card.alpha = 0f; card.visibility = View.VISIBLE; card.animate().alpha(1f).setStartDelay(300).setDuration(300).start()
+    }
+
+    /** the mission list: tap one to go there (each mission keeps its own build) */
+    private fun showMissions() {
+        card.removeAllViews()
+        card.addView(text(T("Missions", "Misiones"), 22f, Color.WHITE))
+        card.addView(text(T("Still builds", "Construcciones quietas"), 12f, Color.argb(160, 255, 255, 255)).apply { setPadding(0, 0, 0, dp(8)) })
+        for (m in Mission.ALL) {
+            val open = unlocked(m); val here = m == mission
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = round(if (here) Color.argb(70, 232, 182, 90) else Color.argb(40, 150, 190, 230), if (here) BRASS else Color.argb(110, 150, 190, 230), 16)
+                alpha = if (open) 1f else 0.5f
+                setOnClickListener {
+                    if (!open) { sfx.play(Sfx.TICK, 0.7f, 0.4f); return@setOnClickListener }
+                    card.visibility = View.GONE
+                    if (m != mission) {
+                        mission = m; prefs.edit().putString("mission", m.id).apply()
+                        sfx.play(Sfx.RATCHET, 1.1f, 0.6f)
+                        stage?.switchMission(m, prefs.getString("build_${m.id}", null))
+                    }
+                }
+            }
+            row.addView(text((if (open) "" else "🔒 ") + T("${m.number} · ${m.title}", "${m.number} · ${m.titleEs}") + (if (won(m)) "  ★" else ""), 16f, Color.WHITE).apply { gravity = Gravity.START })
+            row.addView(text(if (open) T(m.goal, m.goalEs) else T("Finish mission ${m.number - 1} to open it.", "Termina la misión ${m.number - 1} para abrirla."), 12f, Color.argb(200, 255, 255, 255)).apply { gravity = Gravity.START; setPadding(0, dp(3), 0, 0) })
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        card.addView(text(T("Close", "Cerrar"), 14f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, 0); setOnClickListener { card.visibility = View.GONE } })
+        card.visibility = View.VISIBLE
     }
 
     private fun showHelp() {
@@ -279,11 +343,11 @@ class GameActivity : Activity() {
         if (arOn) lines += T("Point at a table and tap: the metal base lands there. Walk around it.", "Apunta a una mesa y toca: la base de metal aparece ahí. Camina a su alrededor.")
         else lines += T("Drag empty space to walk around the workbench.", "Arrastra el espacio vacío para rodear el banco de trabajo.")
         lines += T("Pick a piece, touch the build: a see-through piece follows your finger. Lift to fix it. ↻ turns it.", "Elige una pieza y toca la construcción: una pieza transparente sigue tu dedo. Suelta para fijarla. ↻ la gira.")
-        lines += T("Bolt: tap where two pieces meet. Unbolted pieces just rest on each other.", "Perno: toca donde se juntan dos piezas. Las piezas sin perno solo se apoyan.")
+        lines += T("Bolt: tap where two pieces meet. One bolt is a pivot (they can turn); a second bolt in another hole locks them. Unbolted pieces just rest.", "Perno: toca donde se juntan dos piezas. Un perno es un pivote (pueden girar); un segundo perno en otro agujero las fija. Sin perno solo se apoyan.")
         lines += T("Shake test: real physics shakes the table. Did it stand?", "Prueba de sacudida: física real sacude la mesa. ¿Se mantuvo?")
         for (l in lines) card.addView(text("• $l", 14f, Color.argb(225, 255, 255, 255)).apply { gravity = Gravity.START; setPadding(0, dp(8), 0, 0) })
-        card.addView(text(T("Mission 1 · Lookout tower", "Misión 1 · Torre mirador"), 15f, BRASS).apply { setPadding(0, dp(14), 0, 0) })
-        card.addView(text(T(Mission.LOOKOUT.goal, "Pon una placa a 12 agujeros o más sobre la base (unos 19 cm) y pasa la prueba de sacudida."), 13f, Color.argb(220, 255, 255, 255)))
+        card.addView(text(T("Mission ${mission.number} · ${mission.title}", "Misión ${mission.number} · ${mission.titleEs}"), 15f, BRASS).apply { setPadding(0, dp(14), 0, 0) })
+        card.addView(text(T(mission.goal, mission.goalEs), 13f, Color.argb(220, 255, 255, 255)))
         val ladder = listOf(Rung.STATIONARY to T("Still", "Quietas"), Rung.MOVABLE to T("Moving", "Móviles"), Rung.TENSION to T("Tension", "Tensión"), Rung.MOTORIZED to T("Motors", "Motores"), Rung.ROBOTICS to T("Robots", "Robots"))
         card.addView(text(ladder.joinToString("  ›  ") { (r, n) -> if (r == Rung.STATIONARY) n else "🔒$n" }, 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(14)) })
         card.addView(button(T("Build", "Construir")) { card.visibility = View.GONE; prefs.edit().putBoolean("seen_help", true).apply() })
@@ -340,7 +404,7 @@ class GameActivity : Activity() {
         guideView?.visibility = View.GONE; guideStep = -1
         prefs.edit().putBoolean("guided", true).putBoolean("seen_help", true).apply()
         diary(if (finished) "guided first build finished" else "guided first build skipped")
-        if (finished) ui.postDelayed({ hintText(T("Now the mission: put a plate 12 holes up. The yellow frame shows the height.", "Ahora la misión: pon una placa a 12 agujeros de altura. El marco amarillo marca la altura.")) }, 6500)
+        if (finished && mission == Mission.LOOKOUT) ui.postDelayed({ hintText(T("Now the mission: put a plate 12 holes up. The yellow frame shows the height.", "Ahora la misión: pon una placa a 12 agujeros de altura. El marco amarillo marca la altura.")) }, 6500)
     }
 
     // ---------------------------------------------------------------- small views

@@ -39,7 +39,8 @@ class EngineTest {
         // bolting there goes down through the beam into the base
         val bolt = b.boltAt(h)!!
         assertEquals(setOf(0, 1), setOf(bolt.a, bolt.b))
-        assertEquals(1, b.groups().count { g -> g.any { it.id == 1 } && g.any { it.id == 0 } })
+        // one bolt: a pivot, not locked
+        assertFalse(b.locked(0, 1)); assertEquals(1, b.joints().hinges.size)
         // looking at the base from the side, low: hits the base
         val h2 = b.pick(-5f, 0.5f, 2.5f, 1f, 0f, 0f)!!
         assertEquals(0, h2.piece); assertEquals(-1, h2.nx)
@@ -82,5 +83,61 @@ class EngineTest {
         sim.close()
         println("top plate after 1 s: moved %.3f holes, tipped %.2f deg".format(mv[0], mv[1]))
         assertTrue(mv[0] < 0.3f)
+    }
+
+    /** a standing pair of beams with an arm sticking out sideways at the top */
+    private fun armBuild(twoBolts: Boolean): Build {
+        val b = Build()
+        b.placeExact(Kind.BEAM9, Axis.Y, 5, 1, 5); b.placeExact(Kind.BEAM9, Axis.Y, 6, 1, 5)
+        b.placeExact(Kind.BEAM5, Axis.X, if (twoBolts) 5 else 6, 8, 6)
+        b.boltAllTouching()
+        // the two standing beams share many faces: a second bolt locks them together
+        b.bolts.add(Bolt(1, 2, 5, 3, 5, 6, 3, 5))
+        if (twoBolts) b.bolts.add(Bolt(3, 2, 6, 8, 6, 6, 8, 5))   // arm to the second beam too
+        return b
+    }
+
+    @Test fun oneBoltSwings() {
+        val b = armBuild(twoBolts = false)
+        assertFalse("one bolt is a pivot", b.locked(3, 2))
+        val sim = Sim(b); val v = sim.runAll(); val mv = sim.movement(3); sim.close()
+        println("one-bolt arm: moved %.2f holes, tilted %.0f deg, fell=${v.fell}".format(mv[0], mv[1]))
+        assertTrue("the arm should swing down", 3 in v.fell)
+    }
+
+    @Test fun twoBoltsLock() {
+        val b = armBuild(twoBolts = true)
+        assertTrue("two bolts lock", b.locked(3, 1) && b.locked(3, 2))
+        val sim = Sim(b); val v = sim.runAll(); val mv = sim.movement(3); sim.close()
+        println("two-bolt arm: moved %.2f holes, fell=${v.fell}".format(mv[0]))
+        assertTrue(v.stood)
+    }
+
+    @Test fun bridgeRules() {
+        val b = Build(); Demo.bridge(b)
+        assertNull(Mission.BRIDGE.missing(b)); assertNotNull(Mission.BRIDGE.load(b))
+        b.placeExact(Kind.BEAM3, Axis.Y, 5, 1, 0)
+        assertNotNull("standing in the river", Mission.BRIDGE.missing(b))
+        val c = Build(); c.placeExact(Kind.BEAM5, Axis.Y, 2, 1, 5)
+        assertNotNull("no road yet", Mission.BRIDGE.missing(c))
+    }
+
+    @Test fun bridgesUnderLoad() {
+        for (bolts in 0..2) {
+            val b = Build(); Demo.bridge(b, bolts)
+            val sim = Sim(b, Mission.BRIDGE.load(b)); val v = sim.runAll(); sim.close()
+            println("bridge with bolts=$bolts: hinges=${sim.hingeCount} fell=${v.fell} load held=${v.loadHeld} stood=${v.stood}")
+            if (bolts == 2) assertTrue("a locked bridge carries the block", v.stood)
+        }
+    }
+
+    @Test fun firstBuildLesson() {
+        // the guided first build: one long beam standing on the base. One bolt keeps it up; loose, it falls.
+        for (bolted in listOf(true, false)) {
+            val b = Build(); b.placeExact(Kind.BEAM9, Axis.Y, 5, 1, 5); if (bolted) b.boltAllTouching()
+            val sim = Sim(b); val v = sim.runAll(); sim.close()
+            println("first build, bolted=$bolted: stood=${v.stood}")
+            assertEquals(bolted, v.stood)
+        }
     }
 }

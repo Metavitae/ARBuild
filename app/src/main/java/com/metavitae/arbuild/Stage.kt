@@ -15,9 +15,11 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.metavitae.arbuild.engine.Axis
 import com.metavitae.arbuild.engine.Bolt
+import com.metavitae.arbuild.engine.Bridge
 import com.metavitae.arbuild.engine.Build
 import com.metavitae.arbuild.engine.Hit
 import com.metavitae.arbuild.engine.Kind
+import com.metavitae.arbuild.engine.Load
 import com.metavitae.arbuild.engine.Mission
 import com.metavitae.arbuild.engine.Piece
 import com.metavitae.arbuild.engine.Sim
@@ -57,6 +59,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
 
     @Volatile var tool: Kind? = Kind.BEAM9          // null = the Bolt tool
     @Volatile var axis: Axis = Axis.Y
+    @Volatile var mission: Mission = Mission.LOOKOUT
 
     // ---------------------------------------------------------------- undo
     private sealed class Act { class Placed(val id: Int) : Act(); class Bolted(val b: Bolt) : Act() }
@@ -78,8 +81,11 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private val boltParts = ArrayList<Pair<Int, FloatBuffer>>() // during the test: each half moves with its piece
     private var tableMesh: FloatBuffer? = null
     private var goalMesh: FloatBuffer? = null
+    private var riverMesh: FloatBuffer? = null
+    private var loadMesh: FloatBuffer? = null
     private var ghost: Piece? = null; private var ghostMesh: FloatBuffer? = null
     private var hover: Int = -1
+    private var goalMet = false
 
     // ---------------------------------------------------------------- the shake test
     private var sim: Sim? = null
@@ -228,8 +234,10 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (b == null) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.hint(GameActivity.H_NO_BOLT); return }
         undo.add(Act.Bolted(b)); rebuildBolts()
         a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25)
-        a.diary("bolted #${b.a} to #${b.b} · ${build.bolts.size} bolts")
+        val locked = build.locked(b.a, b.b)
+        a.diary("bolted #${b.a} to #${b.b} · ${build.bolts.size} bolts · " + if (locked) "locked solid" else "pivot (one bolt)")
         changed()
+        a.onBolted(locked)
         a.guide(GameActivity.G_BOLTED)
     }
 
@@ -242,28 +250,44 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.sound(Sfx.TICK, 0.9f, 0.5f); changed()
     }
     fun startOver() = post { if (phase == Phase.TEST) endTest(); build.reset(); undo.clear(); rebuildAll(); changed(); a.diary("start over") }
-    fun loadDemo(bolted: Boolean = true) = post {
+    fun loadDemo(bolts: Int = 2) = post {
         if (phase == Phase.TEST) endTest()
-        com.metavitae.arbuild.engine.Demo.tower(build, bolted); undo.clear(); rebuildAll(); changed()
+        if (mission == Mission.BRIDGE) com.metavitae.arbuild.engine.Demo.bridge(build, bolts)
+        else com.metavitae.arbuild.engine.Demo.tower(build, bolts > 0)
+        undo.clear(); rebuildAll(); changed()
         if (phase == Phase.PLACING && !arOn) phase = Phase.BUILD
         a.diary("demo tower loaded: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts")
     }
 
+    /** switch to another mission and its own saved build */
+    fun switchMission(m: Mission, saved: String?) = post {
+        if (phase == Phase.TEST || sim != null) endTest()
+        mission = m
+        if (saved == null) build.reset() else build.load(saved)
+        undo.clear(); rebuildAll(); changed()
+        a.diary("mission: ${m.title} · ${build.pieces.size - 1} saved pieces")
+    }
+
     private fun changed() {
         val loose = build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 }
-        a.onBuildChanged(build.save(), build.pieces.size - 1, build.bolts.size, loose, build.height(), build.deckHeight())
+        val j = build.joints()
+        goalMet = mission.ready(build)
+        a.onBuildChanged(mission, build.save(), build.pieces.size - 1, build.bolts.size, loose, j.hinges.size, build.deckHeight(),
+            mission.missing(build, false), mission.missing(build, true))
     }
 
     // ---------------------------------------------------------------- the shake test
     fun startTest() = post {
         if (phase != Phase.BUILD || sim != null) return@post
         clearPreview()
-        sim = Sim(build); phase = Phase.TEST
+        val load = if (mission.ready(build)) mission.load(build) else null
+        sim = Sim(build, load); phase = Phase.TEST
+        loadMesh = load?.let { l -> val o = ArrayList<Float>(); box(o, l.x + 0.03f, l.y + 0.03f, l.z + 0.03f, l.x + l.sx - 0.03f, l.y + l.sy - 0.03f, l.z + l.sz - 0.03f, BooleanArray(6)); buf(o.toFloatArray()) }
         // bolt halves ride on their own piece during the test
         boltParts.clear()
         for (b in build.bolts) { boltParts.add(b.a to boltHalf(b, true)); boltParts.add(b.b to boltHalf(b, false)) }
         a.sound(Sfx.RATTLE, 1f, 0.7f)
-        a.diary("shake test started: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts, ${build.groups().size} solid groups")
+        a.diary("shake test started: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts, ${build.groups().size} solid groups, ${sim?.hingeCount} pivots" + (if (load != null) ", iron block on" else ""))
         a.onTestStarted()
     }
     private var rattleT = 0f
@@ -279,8 +303,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (s.shaking && rattleT <= -0.35f) { a.sound(Sfx.RATTLE, 0.9f + Math.random().toFloat() * 0.2f, 0.35f); rattleT = 0f }
         if (s.done) {
             val v = s.verdict()
-            val ok = v.stood && Mission.LOOKOUT.ready(build)
-            a.diary("shake test over: " + (if (v.stood) "it stood" else "${v.fell.size} pieces fell") + " · deck ${build.deckHeight()} of ${Mission.LOOKOUT.deck} · mission " + (if (ok) "PASSED" else "not yet"))
+            val ok = v.stood && mission.ready(build)
+            a.diary("shake test over (${mission.title}): " + (if (v.fell.isEmpty()) "it stood" else "${v.fell.size} pieces fell") +
+                (v.loadHeld?.let { if (it) " · block held" else " · block dropped" } ?: "") + " · mission " + (if (ok) "PASSED" else "not yet"))
             a.sound(if (ok) Sfx.WIN else if (v.stood) Sfx.TICK else Sfx.FAIL, 1f, 0.9f)
             a.onTestOver(v, ok)
             shakeX = 0f; shakeZ = 0f
@@ -291,7 +316,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     /** after the test the pieces stay where physics left them, until the player goes back to building */
     @Volatile private var frozen = false
     fun backToBuilding() = post { endTest() }
-    private fun endTest() { sim?.close(); sim = null; frozen = false; boltParts.clear(); shakeX = 0f; shakeZ = 0f; phase = Phase.BUILD }
+    private fun endTest() { sim?.close(); sim = null; loadMesh = null; frozen = false; boltParts.clear(); shakeX = 0f; shakeZ = 0f; phase = Phase.BUILD }
 
     // ---------------------------------------------------------------- the POCO: its own workbench
     private fun orbitFrame(): Boolean {
@@ -411,6 +436,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         GLES20.glUseProgram(meshProg)
         GLES20.glUniform3f(loc("uEye"), eye[0], eye[1], eye[2])
         if (!arOn) tableMesh?.let { drawMesh(it, buildM, TABLE, 1f, 0f) }
+        if (!placing) riverMesh?.let { drawMesh(it, buildM, WATER, 1f, 0f) }
         val s = sim
         val testing = s != null
         for (p in build.pieces) {
@@ -424,11 +450,12 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         }
         if (testing) {
             for ((id, mesh) in boltParts) { s!!.pieceMatrix(id, pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(mesh, modelM, BOLT, 1f, 0f) }
+            loadMesh?.let { s!!.loadMatrix(pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(it, modelM, IRON, 1f, 0f) }
         } else boltMesh?.let { drawMesh(it, buildM, BOLT, 1f, 0f) }
 
         // see-through things last
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA); GLES20.glDepthMask(false)
-        if (!placing) goalMesh?.let { drawMesh(it, buildM, if (build.deckHeight() >= Mission.LOOKOUT.deck) GOAL_OK else GOAL, 0.45f, 0.3f) }
+        if (!placing) goalMesh?.let { drawMesh(it, buildM, if (goalMet) GOAL_OK else GOAL, 0.45f, 0.3f) }
         ghostMesh?.let { gm -> ghost?.let { drawMesh(gm, buildM, GHOST, 0.5f, 0.4f) } }
         GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND)
     }
@@ -458,10 +485,22 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val tb = ArrayList<Float>()
         box(tb, -30f, -0.6f, -30f, 30f + Build.N, -0.02f, 30f + Build.N, holes = BooleanArray(6))
         tableMesh = buf(tb.toFloatArray())
-        // the goal: a thin glowing frame at the deck height the mission asks for
-        val gy = 1f + Mission.LOOKOUT.deck; val gb = ArrayList<Float>(); val n = Build.N.toFloat(); val th = 0.12f
-        box(gb, 0f, gy, 0f, n, gy + th, th, BooleanArray(6)); box(gb, 0f, gy, n - th, n, gy + th, n, BooleanArray(6))
-        box(gb, 0f, gy, 0f, th, gy + th, n, BooleanArray(6)); box(gb, n - th, gy, 0f, n, gy + th, n, BooleanArray(6))
+        val gb = ArrayList<Float>(); val n = Build.N.toFloat(); val th = 0.12f
+        if (mission == Mission.BRIDGE) {
+            // the river: a blue strip painted across the base; the road's lowest height: two glowing rails over its banks
+            val rv = ArrayList<Float>()
+            box(rv, Bridge.RIVER_X0.toFloat(), 1f, 0f, Bridge.RIVER_X1 + 1f, 1.05f, n, BooleanArray(6))
+            riverMesh = buf(rv.toFloatArray())
+            val gy = Bridge.ROAD_MIN.toFloat()
+            box(gb, Bridge.RIVER_X0 - 1f, gy, 0f, Bridge.RIVER_X0 - 1f + th, gy + th, n, BooleanArray(6))
+            box(gb, Bridge.RIVER_X1 + 2f - th, gy, 0f, Bridge.RIVER_X1 + 2f, gy + th, n, BooleanArray(6))
+        } else {
+            riverMesh = null
+            // the goal: a thin glowing frame at the deck height the mission asks for
+            val gy = 1f + Mission.LOOKOUT_DECK
+            box(gb, 0f, gy, 0f, n, gy + th, th, BooleanArray(6)); box(gb, 0f, gy, n - th, n, gy + th, n, BooleanArray(6))
+            box(gb, 0f, gy, 0f, th, gy + th, n, BooleanArray(6)); box(gb, n - th, gy, 0f, n, gy + th, n, BooleanArray(6))
+        }
         goalMesh = buf(gb.toFloatArray())
     }
 
@@ -561,6 +600,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val GHOST = floatArrayOf(0.45f, 0.95f, 0.65f)
         val GOAL = floatArrayOf(1.0f, 0.80f, 0.30f)
         val GOAL_OK = floatArrayOf(0.40f, 1.0f, 0.55f)
+        val WATER = floatArrayOf(0.16f, 0.42f, 0.78f)
+        val IRON = floatArrayOf(0.20f, 0.20f, 0.22f)
 
         const val MESH_VS = """
             attribute vec3 p; attribute vec3 n; attribute vec3 u;
