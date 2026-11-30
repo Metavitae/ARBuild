@@ -12,6 +12,7 @@ import com.google.ar.core.Frame
 import com.google.ar.core.HitResult
 import com.google.ar.core.Plane
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.metavitae.arbuild.engine.Axis
 import com.metavitae.arbuild.engine.Bolt
@@ -59,6 +60,15 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private val cmds = ConcurrentLinkedQueue<() -> Unit>()
     fun touch(kind: Int, x: Float, y: Float) { touches.add(floatArrayOf(kind.toFloat(), x, y)) }
     fun post(c: () -> Unit) { cmds.add(c) }
+
+    // ---------------------------------------------------------------- pinch to zoom (founder 11-30: look closer without moving the phone near the table)
+    /** how much the view is magnified (1 = as the camera sees it) */
+    @Volatile var zoom = 1f; private set
+    private var uvDirty = true
+    fun zoomBy(f: Float) = post { zoom = (zoom * f).coerceIn(1f, ZOOM_MAX); uvDirty = true }
+    /** the screen point the camera would see there without the zoom (Google AR's own hit tests know nothing of it) */
+    private fun unzoomX(x: Float) = w / 2f + (x - w / 2f) / zoom
+    private fun unzoomY(y: Float) = h / 2f + (y - h / 2f) / zoom
 
     @Volatile var tool: Kind? = Kind.BEAM9          // null = the Bolt tool
     @Volatile var axis: Axis = Axis.Y
@@ -168,6 +178,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         drawScene(placing = false)
     }
     private fun drainTouches() { while (true) { val t = touches.poll() ?: break; if (t[0] == 2f) tapAt = floatArrayOf(t[1], t[2]) } }
+    private val ndcZ = buf(FloatArray(8))
 
     private fun computeBuildM() {
         System.arraycopy(tableM, 0, buildM, 0, 16)
@@ -181,6 +192,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         while (true) {
             val t = touches.poll() ?: break
             val kind = t[0].toInt(); val x = t[1]; val y = t[2]
+            if (kind == 3) { clearPreview(); braceA = null; downOnBuild = false; continue }   // a pinch began: drop what the finger was doing
             if (phase != Phase.BUILD || sim != null) { if (kind == 2) tapAt = floatArrayOf(x, y); if (!arOn) orbit(kind, x, y); continue }
             when (kind) {
                 0 -> {
@@ -362,7 +374,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     // ---------------------------------------------------------------- the POCO: its own workbench
     private fun orbitFrame(): Boolean {
         Matrix.perspectiveM(proj, 0, 50f, w / h.toFloat(), 0.02f, 20f)
-        val r = 0.70f; val ty = 0.11f
+        val r = 0.70f / zoom; val ty = 0.11f
         val ex = r * cos(orbitPitch) * sin(orbitYaw); val ey = ty + r * sin(orbitPitch); val ez = r * cos(orbitPitch) * cos(orbitYaw)
         Matrix.setLookAtM(viewM, 0, ex, ey, ez, 0f, ty, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
@@ -378,19 +390,28 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (!geoSet) { @Suppress("DEPRECATION") s.setDisplayGeometry(a.windowManager.defaultDisplay.rotation, w, h); geoSet = true }
         s.setCameraTextureName(camTex)
         val f = s.update()
-        if (f.hasDisplayGeometryChanged()) { ndc.position(0); uvB.position(0); f.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndc, Coordinates2d.TEXTURE_NORMALIZED, uvB) }
+        if (f.hasDisplayGeometryChanged() || uvDirty) {
+            // zoomed: show only the middle of the camera picture, stretched to fill the screen
+            ndcZ.position(0); for (i in 0 until 8) ndcZ.put(i, ndc.get(i) / zoom)
+            ndcZ.position(0); uvB.position(0); f.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndcZ, Coordinates2d.TEXTURE_NORMALIZED, uvB)
+            uvDirty = false
+        }
         if (f.timestamp != 0L) drawCamera()
         val cam = f.camera
         val tracking = cam.trackingState == TrackingState.TRACKING
         if (tracking) {
-            cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(proj, 0, 0.02f, 30f); Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
+            cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(proj, 0, 0.02f, 30f)
+            // the same zoom on the 3D picture, so the build stays glued to the magnified table
+            if (zoom != 1f) for (i in intArrayOf(0, 4, 8, 12, 1, 5, 9, 13)) proj[i] *= zoom
+            Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
             val cp = cam.pose; eye[0] = cp.tx(); eye[1] = cp.ty(); eye[2] = cp.tz()
         }
         if (phase == Phase.PLACING) {
             if (!tracking) { a.hint(GameActivity.H_SEARCH); return false }
             val t = tapAt; tapAt = null
             if (t != null) {
-                val hit = planeHit(f, t[0], t[1]) ?: planeHit(f, t[0], t[1], false)
+                val tx = unzoomX(t[0]); val ty = unzoomY(t[1])
+                val hit = planeHit(f, tx, ty) ?: planeHit(f, tx, ty, false)
                 if (hit != null && pin(hit, cam)) {
                     a.diary("base put on the table (Google AR)")
                     phase = Phase.BUILD; a.sound(Sfx.CLANK, 0.6f, 1f); a.hint(GameActivity.H_NONE); a.onBasePlaced(); return true
@@ -406,11 +427,17 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         tapAt = null
         val an = anchor
         if (!tracking || an == null || an.trackingState != TrackingState.TRACKING) {
-            if (lostSince == 0L) { lostSince = now; a.diary("Google AR: table lost (camera ${cam.trackingState}" + (if (!tracking) ", ${cam.trackingFailureReason}" else "") + ")") }
-            if (now - lostSince > 1500) a.hint(GameActivity.H_LOST)
-            return lostSince != 0L && now - lostSince < 1500 && an != null
+            // hide the build at once: drawing it where it last was while the camera picture moves made it look like it slid (founder 11-30)
+            if (lostSince == 0L) { lostSince = now; a.diary("Google AR: table lost (camera ${cam.trackingState}" + (if (!tracking) ", ${cam.trackingFailureReason}" else ", base anchor ${an?.trackingState}") + ") · zoom ×%.1f".format(zoom)) }
+            if (now - lostSince > 400) a.hint(if (!tracking && cam.trackingFailureReason == TrackingFailureReason.INSUFFICIENT_FEATURES) GameActivity.H_TOO_CLOSE else GameActivity.H_LOST)
+            return false
         }
-        if (lostSince != 0L) { a.diary("Google AR: table back after %.1f s".format((now - lostSince) / 1000f)); lostSince = 0L; a.hint(GameActivity.H_NONE) }
+        if (lostSince != 0L) {
+            val p = an.pose
+            val jump = sqrt((p.tx() - smX) * (p.tx() - smX) + (p.ty() - smY) * (p.ty() - smY) + (p.tz() - smZ) * (p.tz() - smZ)) * 100f
+            a.diary("Google AR: table back after %.1f s · the base's spot moved %.1f cm meanwhile".format((now - lostSince) / 1000f, jump))
+            lostSince = 0L; a.hint(GameActivity.H_NONE)
+        }
         val p = an.pose; steady(p.tx(), p.ty(), p.tz())
         return true
     }
@@ -420,7 +447,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         tr is Plane && tr.type == Plane.Type.HORIZONTAL_UPWARD_FACING && tr.trackingState == TrackingState.TRACKING && (!inside || tr.isPoseInPolygon(r.hitPose))
     }
     private fun pin(hit: HitResult, cam: com.google.ar.core.Camera): Boolean {
-        val made = runCatching { session?.createAnchor(hit.hitPose) }.getOrNull() ?: return false
+        // pinned to the table surface itself, so it follows Google AR as it corrects its idea of the table
+        val made = runCatching { hit.createAnchor() }.getOrNull() ?: runCatching { session?.createAnchor(hit.hitPose) }.getOrNull() ?: return false
         anchor?.detach(); anchor = made
         val p = made.pose; val c = cam.pose
         face(c.tx() - p.tx(), c.tz() - p.tz()); setTable(p.tx(), p.ty(), p.tz()); smoothOk = false
@@ -430,7 +458,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private var smX = 0f; private var smY = 0f; private var smZ = 0f; private var smoothOk = false
     private fun steady(x: Float, y: Float, z: Float) {
         val dx = x - smX; val dy = y - smY; val dz = z - smZ
-        if (!smoothOk || sqrt(dx * dx + dy * dy + dz * dz) > 0.04f) { smX = x; smY = y; smZ = z; smoothOk = true }
+        val d = sqrt(dx * dx + dy * dy + dz * dz)
+        if (smoothOk && d > 0.04f) a.diary("Google AR moved the base %.1f cm at once (it corrected the table)".format(d * 100f))
+        if (!smoothOk || d > 0.04f) { smX = x; smY = y; smZ = z; smoothOk = true }
         else { val k = 0.18f; smX += dx * k; smY += dy * k; smZ += dz * k }
         setTable(smX, smY, smZ)
     }
@@ -696,6 +726,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val GOAL_OK = floatArrayOf(0.40f, 1.0f, 0.55f)
         val WATER = floatArrayOf(0.16f, 0.42f, 0.78f)
         val IRON = floatArrayOf(0.20f, 0.20f, 0.22f)
+        const val ZOOM_MAX = 3f
         val TYRE = floatArrayOf(0.24f, 0.25f, 0.27f)
         val BRACKET = floatArrayOf(0.62f, 0.66f, 0.62f)
 

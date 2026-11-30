@@ -16,6 +16,7 @@ import android.os.Vibrator
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -41,7 +42,7 @@ import java.util.Locale
 class GameActivity : Activity() {
     companion object {
         const val G_BASE = 0; const val G_TOOL9 = 1; const val G_PLACED = 2; const val G_TOOLBOLT = 3; const val G_BOLTED = 4; const val G_TEST = 5
-        const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5; const val H_BRACE = 6
+        const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5; const val H_BRACE = 6; const val H_TOO_CLOSE = 7
         val STEEL = Color.rgb(150, 190, 230); val BRASS = Color.rgb(232, 182, 90); val INK = Color.argb(215, 12, 15, 22)
     }
 
@@ -177,9 +178,24 @@ class GameActivity : Activity() {
     override fun onPause() { super.onPause(); glv?.onPause(); stage?.pauseAr() }
     override fun onDestroy() { super.onDestroy(); stage?.closeAr(); sfx.release() }
 
+    /** two fingers: pinch to look closer (the phone can stay back, where Google AR still sees the table) */
+    private var pinching = false
+    private val scaler by lazy {
+        ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean { stage?.zoomBy(d.scaleFactor); return true }
+            override fun onScaleEnd(d: ScaleGestureDetector) {
+                val z = stage?.zoom ?: 1f
+                hintText(if (z > 1.05f) T("Zoom ×%.1f · pinch in to go back".format(z), "Zoom ×%.1f · pellizca para volver".format(z)) else null)
+                diary("zoom ×%.1f".format(z))
+            }
+        })
+    }
     private fun touch(e: MotionEvent) {
         val s = stage ?: return
         if (card.visibility == View.VISIBLE) return
+        scaler.onTouchEvent(e)
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) { pinching = true; s.touch(3, e.x, e.y) }
+        if (pinching) { if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) pinching = false; return }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> s.touch(0, e.x, e.y)
             MotionEvent.ACTION_MOVE -> s.touch(1, e.x, e.y)
@@ -269,6 +285,7 @@ class GameActivity : Activity() {
                 H_SEARCH -> T("Point at a table and move the phone slowly", "Apunta a una mesa y mueve el teléfono despacio")
                 H_TAP_BASE -> T("Tap to put the metal base here", "Toca para poner la base de metal aquí")
                 H_LOST -> T("Lost the table: point back at it", "Se perdió la mesa: apunta de nuevo")
+                H_TOO_CLOSE -> T("Too close for the camera: step back a little. Pinch to look closer.", "Demasiado cerca para la cámara: aléjate un poco. Pellizca para ver de cerca.")
                 H_NO_ROOM -> T("No room there for this piece", "No cabe esta pieza ahí")
                 H_NO_BOLT -> T("Nothing to bolt to there: tap where two pieces touch", "Nada que atornillar ahí: toca donde se tocan dos piezas")
                 H_BRACE -> T("A brace runs on a slant, corner to corner, on the same face of a frame", "Un tirante va en diagonal, de esquina a esquina, en la misma cara de un marco")
@@ -281,7 +298,7 @@ class GameActivity : Activity() {
     private fun hintText(t: String?) {
         ui.removeCallbacks(hideHint)
         hintView.text = t ?: ""; hintView.visibility = if (t == null) View.GONE else View.VISIBLE
-        if (t != null && lastHint != H_SEARCH && lastHint != H_TAP_BASE && lastHint != H_LOST) ui.postDelayed(hideHint, 3500)
+        if (t != null && lastHint != H_SEARCH && lastHint != H_TAP_BASE && lastHint != H_LOST && lastHint != H_TOO_CLOSE) ui.postDelayed(hideHint, 3500)
     }
     fun onBasePlaced() = runOnUiThread { guide(G_BASE); lastHint = H_NONE; hintText(T("Touch the base to place a piece. Slide to aim, lift to fix it.", "Toca la base para poner una pieza. Desliza para apuntar, suelta para fijarla.")) }
 
@@ -402,6 +419,7 @@ class GameActivity : Activity() {
         val lines = mutableListOf<String>()
         if (arOn) lines += T("Point at a table and tap: the metal base lands there. Walk around it.", "Apunta a una mesa y toca: la base de metal aparece ahí. Camina a su alrededor.")
         else lines += T("Drag empty space to walk around the workbench.", "Arrastra el espacio vacío para rodear el banco de trabajo.")
+        lines += T("Pinch with two fingers to look closer. Keep the phone back a little: up close the camera loses the table.", "Pellizca con dos dedos para ver de cerca. Mantén el teléfono un poco lejos: muy cerca la cámara pierde la mesa.")
         lines += T("Pick a piece, touch the build: a see-through piece follows your finger. Lift to fix it. ↻ turns it.", "Elige una pieza y toca la construcción: una pieza transparente sigue tu dedo. Suelta para fijarla. ↻ la gira.")
         lines += T("Bolt: tap where two pieces meet. One bolt is a pivot (they can turn); a second bolt in another hole locks them. Unbolted pieces just rest.", "Perno: toca donde se juntan dos piezas. Un perno es un pivote (pueden girar); un segundo perno en otro agujero las fija. Sin perno solo se apoyan.")
         lines += T("Shake test: real physics shakes the table. Did it stand?", "Prueba de sacudida: física real sacude la mesa. ¿Se mantuvo?")
