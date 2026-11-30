@@ -16,31 +16,87 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     BEAM9("Beam 9", 9, 1, 1f),
     PLATE("Plate", 5, 3, 0.55f),     // a flanged deck plate, 5 x 3 holes, always lies flat
     WHEEL("Wheel", 3, 3, 0.45f),     // a rubber-tyred wheel, 3 holes across, 1 thick; [Piece.axis] is its axle line
+    BRACKET("Bracket", 3, 3, 0.6f),  // an angle bracket: an L of two 3-hole arms standing upright; [Piece.axis] is the flat arm's line
+    BRACE("Brace", 5, 1, 0.45f),     // a diagonal strip from one frame corner to another, bolted only at its two ends
     BASE("Base", Build.N, Build.N, 0.6f);
 
     val flatOnly get() = this == PLATE || this == BASE
 }
 
-class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val axis: Axis) {
-    /** size in cells along x, y, z */
+/**
+ * One piece. Most pieces are boxes: (x, y, z) is their lowest corner cell and [size] their extent.
+ * - BRACKET: an L inside its 3 x 3 box. [flip] bit 0: the upright arm stands at the far end of the flat arm;
+ *   bit 1: the flat arm is on top and the upright arm hangs down (⌞ ⌟ ⌜ ⌝).
+ * - BRACE: a straight strip from end cell (x, y, z) to end cell [end], diagonal across a frame; [axis] is the
+ *   bolt line (the strip lies flat against the frame, in one layer across that axis).
+ */
+class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val axis: Axis, val flip: Int = 0, val end: IntArray? = null) {
+    /** the lowest corner of the piece's box */
+    val lo: IntArray = if (end != null) intArrayOf(minOf(x, end[0]), minOf(y, end[1]), minOf(z, end[2])) else intArrayOf(x, y, z)
+    /** size in cells along x, y, z (the box around it) */
     val size: IntArray = when {
+        end != null -> intArrayOf(abs(end[0] - x) + 1, abs(end[1] - y) + 1, abs(end[2] - z) + 1)
         kind == Kind.WHEEL -> when (axis) { Axis.X -> intArrayOf(1, 3, 3); Axis.Z -> intArrayOf(3, 3, 1); Axis.Y -> intArrayOf(3, 1, 3) }
+        kind == Kind.BRACKET -> if (axis == Axis.Z) intArrayOf(1, 3, 3) else intArrayOf(3, 3, 1)
         kind.flatOnly -> if (axis == Axis.Z) intArrayOf(kind.wid, 1, kind.len) else intArrayOf(kind.len, 1, kind.wid)
         else -> intArrayOf(if (axis == Axis.X) kind.len else 1, if (axis == Axis.Y) kind.len else 1, if (axis == Axis.Z) kind.len else 1)
     }
-    val cellCount get() = size[0] * size[1] * size[2]
-    val mass get() = cellCount * kind.massPerCell
-    fun cells(): List<IntArray> {
-        val out = ArrayList<IntArray>(cellCount)
-        for (i in 0 until size[0]) for (j in 0 until size[1]) for (k in 0 until size[2]) out.add(intArrayOf(x + i, y + j, z + k))
+    private val cellList: List<IntArray> by lazy { makeCells() }
+    private val cellKeys: Set<Long> by lazy { cellList.map { k(it[0], it[1], it[2]) }.toSet() }
+    private fun k(a: Int, b: Int, c: Int) = ((a + 64).toLong() shl 16) or ((b + 64).toLong() shl 8) or (c + 64).toLong()
+    private fun makeCells(): List<IntArray> {
+        val out = ArrayList<IntArray>()
+        when {
+            end != null -> {
+                // walk the straight line between the two end cells' centres and keep every cell it passes
+                val seen = HashSet<Long>()
+                val n = 40 * maxOf(size[0], size[1], size[2])
+                for (i in 0..n) {
+                    val t = i / n.toFloat()
+                    val c = intArrayOf(Math.round(x + (end[0] - x) * t), Math.round(y + (end[1] - y) * t), Math.round(z + (end[2] - z) * t))
+                    if (seen.add(k(c[0], c[1], c[2]))) out.add(c)
+                }
+            }
+            kind == Kind.BRACKET -> {
+                val along = if (axis == Axis.Z) 2 else 0
+                val corner = if (flip and 1 != 0) 2 else 0
+                val flatV = if (flip and 2 != 0) 2 else 0
+                for (h in 0..2) for (v in 0..2) if (v == flatV || h == corner) {
+                    val c = intArrayOf(x, y + v, z); c[along] += h; out.add(c)
+                }
+            }
+            else -> for (i in 0 until size[0]) for (j in 0 until size[1]) for (k in 0 until size[2]) out.add(intArrayOf(x + i, y + j, z + k))
+        }
         return out
     }
-    fun contains(cx: Int, cy: Int, cz: Int) = cx >= x && cx < x + size[0] && cy >= y && cy < y + size[1] && cz >= z && cz < z + size[2]
-    /** centre in cell units */
-    fun centre() = floatArrayOf(x + size[0] / 2f, y + size[1] / 2f, z + size[2] / 2f)
-    val top get() = y + size[1]
+    val cellCount get() = cellList.size
+    val mass get() = cellCount * kind.massPerCell
+    fun cells(): List<IntArray> = cellList
+    fun contains(cx: Int, cy: Int, cz: Int) = k(cx, cy, cz) in cellKeys
+    /** centre of its box, in cell units */
+    fun centre() = floatArrayOf(lo[0] + size[0] / 2f, lo[1] + size[1] / 2f, lo[2] + size[2] / 2f)
+    /** where its weight sits (the middle of its metal), in cell units */
+    fun massCentre(): FloatArray {
+        val c = FloatArray(3)
+        for (p in cellList) for (i in 0..2) c[i] += p[i] + 0.5f
+        for (i in 0..2) c[i] /= cellList.size
+        return if (kind == Kind.BRACE) centre() else c
+    }
+    val top get() = lo[1] + size[1]
     /** a wheel's middle cell, where its axle bolt goes */
     fun hub() = intArrayOf(x + size[0] / 2, y + size[1] / 2, z + size[2] / 2)
+    /** the solid boxes it is made of (min x, y, z, max x, y, z in cell units); a brace is not a box, see [Build.braceFrame] */
+    fun boxes(): List<FloatArray> {
+        if (kind != Kind.BRACKET) return listOf(floatArrayOf(lo[0].toFloat(), lo[1].toFloat(), lo[2].toFloat(), (lo[0] + size[0]).toFloat(), (lo[1] + size[1]).toFloat(), (lo[2] + size[2]).toFloat()))
+        val along = if (axis == Axis.Z) 2 else 0
+        val corner = if (flip and 1 != 0) 2 else 0
+        val flatV = if (flip and 2 != 0) 2 else 0
+        val flat = floatArrayOf(x.toFloat(), (y + flatV).toFloat(), z.toFloat(), x + 1f, y + flatV + 1f, z + 1f); flat[3 + along] += 2f
+        val up = floatArrayOf(x.toFloat(), y.toFloat(), z.toFloat(), x + 1f, y + 3f, z + 1f); up[along] += corner; up[3 + along] += corner
+        return listOf(flat, up)
+    }
+    /** the save line's extra fields */
+    fun saveTail() = (if (flip != 0 || end != null) " $flip" else "") + (end?.let { " ${it[0]} ${it[1]} ${it[2]}" } ?: "")
 }
 
 /** a bolt through the shared face of two neighbouring cells, one in piece a, one in piece b */
@@ -67,6 +123,7 @@ class Build {
         const val H = 28          // tallest allowed build, in holes
         const val HOLE_M = 0.016f // one hole step in metres
         const val BASE_ID = 0
+        const val BRACE_MAX = 10   // the longest brace, in holes each way
     }
 
     val pieces = ArrayList<Piece>()
@@ -94,16 +151,16 @@ class Build {
      * Where would a [kind] lying along [axis] go if it must cover the cell (ax, ay, az)?
      * Standing beams grow upward from that cell; flat pieces centre on it, sliding over if needed.
      */
-    fun proposal(kind: Kind, axis: Axis, ax: Int, ay: Int, az: Int): Piece? {
-        val probe = Piece(-1, kind, 0, 0, 0, axis)
+    fun proposal(kind: Kind, axis: Axis, ax: Int, ay: Int, az: Int, flip: Int = 0): Piece? {
+        val probe = Piece(-1, kind, 0, 0, 0, axis, flip)
         val sx = probe.size[0]; val sz = probe.size[2]; val sy = probe.size[1]
         val offs = ArrayList<IntArray>()
         for (i in 0 until sx) for (k in 0 until sz) for (j in 0 until sy) offs.add(intArrayOf(i, j, k))
         // standing pieces: bottom first; everything else: centred first
         offs.sortBy { o -> abs(o[0] - (sx - 1) / 2f) + abs(o[2] - (sz - 1) / 2f) + o[1] * 100f }
         for (o in offs) {
-            val p = Piece(-1, kind, ax - o[0], ay - o[1], az - o[2], axis)
-            if (fits(p) && rests(p)) return p
+            val p = Piece(-1, kind, ax - o[0], ay - o[1], az - o[2], axis, flip)
+            if (p.contains(ax, ay, az) && fits(p) && rests(p)) return p
         }
         return null
     }
@@ -117,16 +174,54 @@ class Build {
         return false
     }
 
-    fun place(kind: Kind, axis: Axis, ax: Int, ay: Int, az: Int): Piece? {
-        val pr = proposal(kind, axis, ax, ay, az) ?: return null
-        val p = Piece(nextId++, kind, pr.x, pr.y, pr.z, axis)
+    fun place(kind: Kind, axis: Axis, ax: Int, ay: Int, az: Int, flip: Int = 0): Piece? {
+        val pr = proposal(kind, axis, ax, ay, az, flip) ?: return null
+        val p = Piece(nextId++, kind, pr.x, pr.y, pr.z, axis, flip)
         add(p); return p
     }
 
-    fun placeExact(kind: Kind, axis: Axis, x: Int, y: Int, z: Int): Piece? {
-        val p = Piece(nextId, kind, x, y, z, axis)
+    fun placeExact(kind: Kind, axis: Axis, x: Int, y: Int, z: Int, flip: Int = 0): Piece? {
+        val p = Piece(nextId, kind, x, y, z, axis, flip)
         if (!fits(p)) return null
         nextId++; add(p); return p
+    }
+
+    // ------------------------------------------------------------ the diagonal brace
+    /**
+     * A brace from the corner the finger went down on ([a]) to the one it lifted on ([b]).
+     * Each end sits in front of the face that was touched, so both faces must look the same way and the
+     * strip lies in one layer, flat against the frame. It must run on a slant (a straight strip is a beam),
+     * every cell it crosses must be free, and each end must have a piece behind it to bolt into.
+     */
+    fun braceProposal(a: Hit, b: Hit): Piece? {
+        if (a.nx != b.nx || a.ny != b.ny || a.nz != b.nz) return null
+        val n = intArrayOf(a.nx, a.ny, a.nz)
+        val k = n.indexOfFirst { it != 0 }; if (k < 0) return null
+        val ea = intArrayOf(a.x + a.nx, a.y + a.ny, a.z + a.nz); val eb = intArrayOf(b.x + b.nx, b.y + b.ny, b.z + b.nz)
+        if (ea[k] != eb[k]) return null
+        val d = IntArray(3) { abs(eb[it] - ea[it]) }
+        if ((0..2).count { it != k && d[it] >= 1 } < 2) return null          // on a slant across both directions
+        if (d.max() > BRACE_MAX) return null
+        val p = Piece(-1, Kind.BRACE, ea[0], ea[1], ea[2], Axis.entries[k], 0, eb)
+        if (!fits(p)) return null
+        for (e in listOf(ea, eb)) {
+            val o = at(e[0] - n[0], e[1] - n[1], e[2] - n[2]) ?: return null
+            if (piece(o)?.kind == Kind.BRACE) return null
+        }
+        return p
+    }
+
+    /** put the brace in and bolt both its ends into the pieces behind them */
+    fun placeBrace(pr: Piece, nx: Int, ny: Int, nz: Int): Piece? {
+        val e = pr.end ?: return null
+        val p = Piece(nextId, Kind.BRACE, pr.x, pr.y, pr.z, pr.axis, 0, e.copyOf())
+        if (!fits(p)) return null
+        nextId++; add(p)
+        for (c in listOf(intArrayOf(p.x, p.y, p.z), e)) {
+            val o = at(c[0] - nx, c[1] - ny, c[2] - nz) ?: continue
+            bolts.add(Bolt(p.id, o, c[0], c[1], c[2], c[0] - nx, c[1] - ny, c[2] - nz))
+        }
+        return p
     }
 
     fun remove(id: Int): Boolean {
@@ -145,6 +240,8 @@ class Build {
     fun boltAt(h: Hit): Bolt? {
         val a = at(h.x, h.y, h.z) ?: return null
         val pa = piece(a)
+        // a brace is bolted at both ends when it goes on: no more bolts through it
+        if (pa?.kind == Kind.BRACE) return null
         // a wheel only ever takes one bolt, straight through its hub along its axle
         if (pa?.kind == Kind.WHEEL) return wheelBolt(pa, if (axisOf(h.nx, h.ny, h.nz) == pa.axis.ordinal) -(h.nx + h.ny + h.nz) else 0)
         val order = ArrayList<IntArray>()
@@ -157,6 +254,7 @@ class Build {
             while (at(cx + d[0], cy + d[1], cz + d[2]) == a && steps < 30) { cx += d[0]; cy += d[1]; cz += d[2]; steps++ }
             val b = at(cx + d[0], cy + d[1], cz + d[2]) ?: continue
             if (b == a) continue
+            if (piece(b)?.kind == Kind.BRACE) continue
             // bolting into a wheel from its neighbour: only through the hub, and only once
             piece(b)?.let { pb -> if (pb.kind == Kind.WHEEL) { val hb = pb.hub(); if (cx + d[0] != hb[0] || cy + d[1] != hb[1] || cz + d[2] != hb[2] || bolts.any { it.a == b || it.b == b }) continue } }
             val bolt = Bolt(a, b, cx, cy, cz, cx + d[0], cy + d[1], cz + d[2])
@@ -189,8 +287,8 @@ class Build {
         var n = 0
         for (w in pieces.filter { it.kind == Kind.WHEEL }) if (wheelBolt(w) != null) n++
         for (p in pieces.toList()) for (c in p.cells()) for (d in DIRS) {
-            if (p.kind == Kind.WHEEL) continue
-            piece(at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: -1)?.let { if (it.kind == Kind.WHEEL) null else it } ?: continue
+            if (p.kind == Kind.WHEEL || p.kind == Kind.BRACE) continue
+            piece(at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: -1)?.let { if (it.kind == Kind.WHEEL || it.kind == Kind.BRACE) null else it } ?: continue
             val b = at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: continue
             if (b == p.id || bolts.any { (it.a == p.id && it.b == b) || (it.a == b && it.b == p.id) }) continue
             bolts.add(Bolt(p.id, b, c[0], c[1], c[2], c[0] + d[0], c[1] + d[1], c[2] + d[2])); n++
@@ -300,7 +398,7 @@ class Build {
 
     // ------------------------------------------------------------ saving (a short text line)
     fun save(): String = buildString {
-        for (p in pieces) if (p.id != BASE_ID) append("P ${p.id} ${p.kind.name} ${p.x} ${p.y} ${p.z} ${p.axis.name};")
+        for (p in pieces) if (p.id != BASE_ID) append("P ${p.id} ${p.kind.name} ${p.x} ${p.y} ${p.z} ${p.axis.name}${p.saveTail()};")
         for (b in bolts) append("B ${b.a} ${b.b} ${b.ax} ${b.ay} ${b.az} ${b.bx} ${b.by} ${b.bz};")
     }
 
@@ -311,7 +409,9 @@ class Build {
             val f = part.trim().split(' ')
             if (f.size < 2) continue
             when (f[0]) {
-                "P" -> { val p = Piece(f[1].toInt(), Kind.valueOf(f[2]), f[3].toInt(), f[4].toInt(), f[5].toInt(), Axis.valueOf(f[6]))
+                "P" -> { val flip = f.getOrNull(7)?.toInt() ?: 0
+                         val end = if (f.size >= 11) intArrayOf(f[8].toInt(), f[9].toInt(), f[10].toInt()) else null
+                         val p = Piece(f[1].toInt(), Kind.valueOf(f[2]), f[3].toInt(), f[4].toInt(), f[5].toInt(), Axis.valueOf(f[6]), flip, end)
                          if (fits(p)) { add(p); maxId = maxOf(maxId, p.id) } }
                 "B" -> { val v = f.drop(1).map { it.toInt() }
                          if (piece(v[0]) != null && piece(v[1]) != null) bolts.add(Bolt(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])) }

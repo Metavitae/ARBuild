@@ -10,8 +10,8 @@ android {
         applicationId = "com.metavitae.arbuild"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         // phone-only build (-Pphone): arm64 only, small enough for Drive uploads
         if (project.hasProperty("phone")) ndk { abiFilters += listOf("arm64-v8a") }
     }

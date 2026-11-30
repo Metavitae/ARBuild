@@ -31,8 +31,12 @@ import kotlin.math.sqrt
  *
  * The push test (moving builds): no shaking; everything but the base gets one firm push
  * towards +x at [PUSH_V] and the build coasts for [PUSH_S]. Wheels roll on; sliding metal stops.
+ *
+ * The lift test (drawbridge): a winch turns the deck's one hinge bolt (a front-back pivot) to raise it,
+ * lets go at [LIFT_LET_GO_DEG], and the deck must swing back down and rest level on the far bank.
+ * No hinge, or a joint locked with two bolts, and it cannot open: physics decides, not a rule.
  */
-enum class TestKind { SHAKE, PUSH }
+enum class TestKind { SHAKE, PUSH, LIFT }
 
 class Sim(private val build: Build, private val load: Load? = null, val kind: TestKind = TestKind.SHAKE) {
     companion object {
@@ -47,6 +51,13 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         const val PUSH_V = 10f          // holes per second: about 16 cm/s, a gentle shove
         const val ROLL_DRAG = 0.7f      // bearing and air drag on moving builds, so a cart coasts to a stop like a toy
         const val TIP_DEG = 35f         // a moving build "tipped" when a piece leans more than this
+        const val LIFT_S = 5.5f
+        const val LIFT_PULL_S = 2.4f    // the winch gives up after this long
+        const val LIFT_W = 1.2f         // winch speed, radians per second (70 degrees in about a second)
+        const val LIFT_LET_GO_DEG = 72f
+        const val OPEN_DEG = 60f        // the drawbridge must open at least this far
+        const val LEVEL_DEG = 6f        // ...and close back to within this of level
+        const val BRACE_HALF_W = 0.3f; const val BRACE_HALF_T = 0.12f
     }
 
     private class Body(val rb: PhysicsRigidBody, val members: List<Piece>, val offsets: List<FloatArray>, val c: FloatArray)
@@ -56,13 +67,23 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
     private val bodyOf = HashMap<Int, Pair<Body, Int>>()
     private val startCentre = HashMap<Int, FloatArray>()
     var t = 0f; private set
-    val done get() = t >= (if (kind == TestKind.PUSH) PUSH_S else SHAKE_S + SETTLE_S)
+    val done get() = t >= when (kind) { TestKind.PUSH -> PUSH_S; TestKind.LIFT -> LIFT_S; else -> SHAKE_S + SETTLE_S }
     val shaking get() = kind == TestKind.SHAKE && t < SHAKE_S
     /** a loud contact this step (for clank sounds): speed in holes per second, or 0 */
     var lastImpact = 0f; private set
     private var loadBody: PhysicsRigidBody? = null
     /** how many single-bolt hinges the build has (for the diary) */
     var hingeCount = 0; private set
+    private val hingeJoints = ArrayList<HingeJoint>()
+    // the lift test
+    private var winch: HingeJoint? = null
+    private var deckId = -1
+    private var deckStartY = 0f
+    private var winchSign = 1f; private var released = false
+    /** the widest the drawbridge opened, in degrees (lift test) */
+    var opened = 0f; private set
+    /** did the lift test find a hinge to turn? */
+    val hasWinch get() = winch != null
 
     init {
         space.setGravity(Vector3f(0f, -G, 0f))
@@ -78,19 +99,29 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         val joints = build.joints()
         for (g in joints.groups) {
             var m = 0f; val c = FloatArray(3)
-            for (p in g) { val pc = p.centre(); m += p.mass; for (k in 0..2) c[k] += pc[k] * p.mass }
+            for (p in g) { val pc = p.massCentre(); m += p.mass; for (k in 0..2) c[k] += pc[k] * p.mass }
             for (k in 0..2) c[k] /= m
-            val shape = CompoundCollisionShape(g.size)
+            val shape = CompoundCollisionShape(g.size + 1)
             val offs = ArrayList<FloatArray>()
             for (p in g) {
                 val pc = p.centre()
-                val half = Vector3f(p.size[0] / 2f - GAP, p.size[1] / 2f - GAP, p.size[2] / 2f - GAP)
-                val box = if (p.kind == Kind.WHEEL)
-                    CylinderCollisionShape(1.5f - GAP, 1f - 2 * GAP, p.axis.ordinal)   // round, so it rolls
-                else BoxCollisionShape(half)
-                box.margin = 0.01f
+                when (p.kind) {
+                    Kind.WHEEL -> {   // round, so it rolls
+                        val cyl = CylinderCollisionShape(1.5f - GAP, 1f - 2 * GAP, p.axis.ordinal); cyl.margin = 0.01f
+                        shape.addChildShape(cyl, pc[0] - c[0], pc[1] - c[1], pc[2] - c[2])
+                    }
+                    Kind.BRACE -> {   // a thin strip along the slant, flat against the frame
+                        val f = braceFrame(p)
+                        val box = BoxCollisionShape(Vector3f(f.halfLen, BRACE_HALF_W, BRACE_HALF_T)); box.margin = 0.01f
+                        val rot = Matrix3f(); rot.fromAxes(Vector3f(f.u[0], f.u[1], f.u[2]), Vector3f(f.w[0], f.w[1], f.w[2]), Vector3f(f.k[0], f.k[1], f.k[2]))
+                        shape.addChildShape(box, Vector3f(f.c[0] - c[0], f.c[1] - c[1], f.c[2] - c[2]), rot)
+                    }
+                    else -> for (bx in p.boxes()) {   // a bracket is two boxes (its arms), everything else one
+                        val box = BoxCollisionShape(Vector3f((bx[3] - bx[0]) / 2f - GAP, (bx[4] - bx[1]) / 2f - GAP, (bx[5] - bx[2]) / 2f - GAP)); box.margin = 0.01f
+                        shape.addChildShape(box, (bx[0] + bx[3]) / 2f - c[0], (bx[1] + bx[4]) / 2f - c[1], (bx[2] + bx[5]) / 2f - c[2])
+                    }
+                }
                 val off = floatArrayOf(pc[0] - c[0], pc[1] - c[1], pc[2] - c[2])
-                shape.addChildShape(box, off[0], off[1], off[2])
                 offs.add(off)
                 startCentre[p.id] = pc
             }
@@ -113,9 +144,28 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             val hj = HingeJoint(a.rb, b.rb,
                 Vector3f(h.px - a.c[0], h.py - a.c[1], h.pz - a.c[2]), Vector3f(h.px - b.c[0], h.py - b.c[1], h.pz - b.c[2]),
                 axis, axis.clone())
-            hj.setCollisionBetweenLinkedBodies(false)
+            hj.setCollisionBetweenLinkedBodies(true)   // hinged pieces sit in their own layers, so they can still hit the rest of what they hang from (a drawbridge landing on its far bank, when both banks are one solid body)
             space.addJoint(hj)
+            hingeJoints.add(hj)
             hingeCount++
+        }
+        // the drawbridge: the winch sits on the deck's front-back hinge
+        if (kind == TestKind.LIFT) {
+            val deck = Drawbridge.deck(build)
+            val db = deck?.let { bodyOf[it]?.first }
+            if (deck != null && db != null) {
+                deckId = deck
+                val bi = bodies.indexOf(db)
+                val i = joints.hinges.indexOfFirst { (it.a == bi || it.b == bi) && it.axis == 2 }
+                if (i >= 0) {
+                    winch = hingeJoints[i]; deckStartY = build.piece(deck)!!.centre()[1]
+                    // the hinge drives body A relative to body B about +z. "Up" turns the deck's far side upward:
+                    // anticlockwise (seen from the front) when the deck lies to the right of its hinge.
+                    val h = joints.hinges[i]
+                    val right = db.c[0] > h.px
+                    winchSign = (if (h.a == bi) 1f else -1f) * (if (right) 1f else -1f)
+                }
+            }
         }
         // the push: every free body starts moving towards +x; wheels already turning, so they roll instead of skid
         if (kind == TestKind.PUSH) for (b in bodies) {
@@ -166,6 +216,7 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             val k = if (shaking) SHAKE_G * G * sin(PI.toFloat() * t / SHAKE_S) else 0f   // swells and fades
             val w = 2f * PI.toFloat() * 1.6f
             space.setGravity(Vector3f(k * sin(w * t), -G, 0.6f * k * cos(w * 0.73f * t)))
+            if (kind == TestKind.LIFT) winchStep()
             space.update(h, 0)
             t += h; left -= h
         }
@@ -173,6 +224,17 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             val dv = before[i] - b.rb.getLinearVelocity(null).length()
             if (dv > lastImpact) lastImpact = dv
         }
+    }
+
+    /** the winch: turn the hinge until the deck is well open, then let it fall back */
+    private fun winchStep() {
+        val w = winch ?: return
+        if (deckId < 0) return
+        val open = movement(deckId)[1]
+        if (open > opened) opened = open
+        if (released) return
+        if (open >= LIFT_LET_GO_DEG || t >= LIFT_PULL_S) { w.enableMotor(false, 0f, 0f); released = true; return }
+        w.enableMotor(true, winchSign * LIFT_W, 2000f)
     }
 
     /** run the whole test at once (tests, and the phone's quick check) */
@@ -203,7 +265,7 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         val p = build.piece(id) ?: return floatArrayOf(0f, 0f)
         var d = 0f
         for (i in 0..1) for (j in 0..1) for (k in 0..1) {
-            val x = p.x + i * p.size[0].toFloat(); val y = p.y + j * p.size[1].toFloat(); val z = p.z + k * p.size[2].toFloat()
+            val x = p.lo[0] + i * p.size[0].toFloat(); val y = p.lo[1] + j * p.size[1].toFloat(); val z = p.lo[2] + k * p.size[2].toFloat()
             val nx = m[0] * x + m[4] * y + m[8] * z + m[12]
             val ny = m[1] * x + m[5] * y + m[9] * z + m[13]
             val nz = m[2] * x + m[6] * y + m[10] * z + m[14]
@@ -232,6 +294,14 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             val behind = moving.filter { centreNow(it.id)[0] < finishX }.map { it.id }
             return Verdict(tipped, null, behind)
         }
+        if (kind == TestKind.LIFT) {
+            // the deck must be back down, level, where it was built; everything else must not have moved
+            val deckGroup = if (deckId >= 0) bodyOf[deckId]?.first?.members?.map { it.id }?.toSet() ?: emptySet() else emptySet()
+            val fell = moving.filter { p ->
+                if (p.id in deckGroup) movement(p.id).let { it[1] > LEVEL_DEG || it[0] > FELL } else movement(p.id)[0] > FELL
+            }.map { it.id }
+            return Verdict(fell, null, emptyList(), opened)
+        }
         val fell = moving.filter { movement(it.id)[0] > FELL }.map { it.id }
         return Verdict(fell, loadHeld())
     }
@@ -241,6 +311,21 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
 
 /** [loadHeld]: null when there was no weight to carry */
 /** [behind]: pieces that did not reach the finish line (push test only) */
-class Verdict(val fell: List<Int>, val loadHeld: Boolean? = null, val behind: List<Int> = emptyList()) {
-    val stood get() = fell.isEmpty() && loadHeld != false && behind.isEmpty()
+/** [opened]: how far the drawbridge opened, in degrees (lift test only) */
+class Verdict(val fell: List<Int>, val loadHeld: Boolean? = null, val behind: List<Int> = emptyList(), val opened: Float? = null) {
+    val stood get() = fell.isEmpty() && loadHeld != false && behind.isEmpty() && (opened == null || opened >= Sim.OPEN_DEG)
+}
+
+/** a brace's strip in cell units: centre [c], along [u], across [w], through the frame [k], half its length */
+class BraceFrame(val c: FloatArray, val u: FloatArray, val w: FloatArray, val k: FloatArray, val halfLen: Float)
+
+fun braceFrame(p: Piece): BraceFrame {
+    val e = p.end!!
+    val a = floatArrayOf(p.x + 0.5f, p.y + 0.5f, p.z + 0.5f); val b = floatArrayOf(e[0] + 0.5f, e[1] + 0.5f, e[2] + 0.5f)
+    val d = FloatArray(3) { b[it] - a[it] }
+    val len = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+    val u = FloatArray(3) { d[it] / len }
+    val k = FloatArray(3).also { it[p.axis.ordinal] = 1f }
+    val w = floatArrayOf(k[1] * u[2] - k[2] * u[1], k[2] * u[0] - k[0] * u[2], k[0] * u[1] - k[1] * u[0])
+    return BraceFrame(FloatArray(3) { (a[it] + b[it]) / 2f }, u, w, k, len / 2f + 0.45f)
 }

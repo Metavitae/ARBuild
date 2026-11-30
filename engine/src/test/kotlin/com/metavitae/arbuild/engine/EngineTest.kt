@@ -163,4 +163,76 @@ class EngineTest {
             assertEquals(wheels, v.stood)
         }
     }
+
+    // ------------------------------------------------------------ 0.5.0: bracket, brace, drawbridge
+
+    @Test fun bracketShapes() {
+        for (flip in 0..3) for (ax in listOf(Axis.X, Axis.Z)) {
+            val p = Piece(1, Kind.BRACKET, 3, 2, 3, ax, flip)
+            assertEquals("an L of two 3-hole arms", 5, p.cellCount)
+            assertEquals(3, p.size[1])
+        }
+        val up = Piece(1, Kind.BRACKET, 3, 2, 3, Axis.X, 0)       // ⌞
+        assertTrue(up.contains(3, 4, 3) && up.contains(5, 2, 3)); assertFalse(up.contains(5, 4, 3))
+        val hang = Piece(1, Kind.BRACKET, 3, 2, 3, Axis.X, 2)     // ⌜
+        assertTrue(hang.contains(5, 4, 3) && hang.contains(3, 2, 3)); assertFalse(hang.contains(5, 2, 3))
+    }
+
+    /** the one-bolt arm from [oneBoltSwings], with an angle bracket under it: arm to bracket two bolts, bracket to tower two bolts */
+    @Test fun bracketLocksARightAngle() {
+        val b = armBuild(twoBolts = false)
+        val br = b.placeExact(Kind.BRACKET, Axis.X, 6, 5, 6, 2)!!
+        b.bolts.add(Bolt(br.id, 3, 6, 7, 6, 6, 8, 6)); b.bolts.add(Bolt(br.id, 3, 7, 7, 6, 7, 8, 6))
+        b.bolts.add(Bolt(br.id, 2, 6, 5, 6, 6, 5, 5)); b.bolts.add(Bolt(br.id, 2, 6, 6, 6, 6, 6, 5))
+        assertTrue("bracket locks the arm to the tower", b.locked(3, 2))
+        val sim = Sim(b); val v = sim.runAll(); val mv = sim.movement(3); sim.close()
+        println("bracket arm: moved %.2f holes, fell=${v.fell}".format(mv[0]))
+        assertTrue(v.stood)
+    }
+
+    @Test fun braceRules() {
+        val b = Build(); Demo.frame(b, brace = false)
+        val low = b.at(6, 4, 6)!!; val top = b.at(10, 8, 6)!!
+        fun hit(x: Int, y: Int, z: Int, nz: Int = 1) = Hit(x, y, z, 0, 0, nz, b.at(x, y, z)!!, 0f)
+        assertNull("straight is a beam, not a brace", b.braceProposal(hit(6, 4, 6), hit(10, 4, 6)))
+        assertNull("both ends in one layer", b.braceProposal(hit(6, 4, 6), Hit(10, 8, 5, 0, 0, -1, b.at(10, 8, 5)!!, 0f)))
+        val pr = b.braceProposal(hit(6, 4, 6), hit(10, 8, 6))!!
+        val p = b.placeBrace(pr, 0, 0, 1)!!
+        assertEquals("bolted at both ends", 2, b.boltCount(p.id))
+        assertTrue(b.bolts.any { it.a == p.id && it.b == low } && b.bolts.any { it.a == p.id && it.b == top })
+        assertNull("no bolts through a brace's middle", b.boltAt(Hit(8, 6, 7, 0, 0, 1, p.id, 0f)))
+        assertNull("its cells are taken", b.placeExact(Kind.BEAM3, Axis.Y, 8, 5, 7))
+        val s = b.save(); val c = Build(); assertTrue(c.load(s)); assertEquals(s, c.save())
+        assertEquals(p.cellCount, c.piece(p.id)!!.cellCount)
+    }
+
+    @Test fun braceStopsTheFrameFolding() {
+        for (brace in listOf(false, true)) {
+            val b = Build(); Demo.frame(b, brace)
+            val sim = Sim(b); val v = sim.runAll()
+            val post = b.at(10, 6, 5)!!; val mv = sim.movement(post); sim.close()
+            println("frame brace=$brace: pivots=${sim.hingeCount} post moved %.2f holes, fell=${v.fell}".format(mv[0]))
+            assertEquals("a square of single bolts folds; a diagonal makes it rigid", brace, v.stood)
+        }
+    }
+
+    @Test fun drawbridgeRules() {
+        val b = Build(); Demo.drawbridge(b, 1)
+        assertNull(Mission.DRAWBRIDGE.missing(b)); assertEquals(b.at(5, 5, 6), Drawbridge.deck(b))
+        val c = Build(); Demo.drawbridge(c, 2)
+        assertNotNull("locked with two bolts: no hinge", Mission.DRAWBRIDGE.missing(c))
+        val d = Build(); Demo.drawbridge(d, 0)
+        assertNotNull("no bolt: no hinge", Mission.DRAWBRIDGE.missing(d))
+        assertEquals(TestKind.LIFT, Mission.DRAWBRIDGE.test)
+    }
+
+    @Test fun drawbridgeOpensAndCloses() {
+        for (hinge in 0..2) {
+            val b = Build(); Demo.drawbridge(b, hinge)
+            val sim = Sim(b, null, TestKind.LIFT); val v = sim.runAll()
+            val deck = b.at(5, 5, 6)!!; val end = sim.movement(deck); sim.close()
+            println("drawbridge hinge=$hinge: winch=${sim.hasWinch} opened %.0f deg, ends tilted %.1f deg moved %.2f, fell=${v.fell} stood=${v.stood}".format(sim.opened, end[1], end[0]))
+            assertEquals("only a one-bolt hinge opens and comes back", hinge == 1, v.stood)
+        }
+    }
 }

@@ -2,7 +2,7 @@ package com.metavitae.arbuild.engine
 
 /**
  * The mission ladder (founder, round 2): stationary, movable, tension, motorized, robotics.
- * Version 0.4.0: two still missions (tower, bridge) and the first moving one (rolling cart).
+ * Version 0.5.0: two still missions (tower, bridge) and two moving ones (rolling cart, drawbridge).
  * Each unlocks when the one before it is passed.
  */
 enum class Rung { STATIONARY, MOVABLE, TENSION, MOTORIZED, ROBOTICS }
@@ -28,6 +28,14 @@ class Mission(
                 if (es) "desatornilla el carrito de la base, para que pueda moverse" else "unbolt the cart from the base, so it is free to move"
             else -> null
         }
+        "drawbridge" -> when {
+            Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
+            Bridge.road(b) == null -> if (es) "un tablero plano sobre el río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
+                                      else "a flat deck across the river, at least ${Bridge.ROAD_MIN} holes up"
+            !Drawbridge.hinged(b) -> if (es) "una bisagra: un solo perno de frente a fondo que una el tablero a una orilla"
+                                     else "a hinge: one front-to-back bolt joining the deck to one bank"
+            else -> null
+        }
         else -> when {
             Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
             Bridge.road(b) == null -> if (es) "un camino plano de lado a lado del río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
@@ -39,7 +47,7 @@ class Mission(
     /** the weight this mission puts on the build during the test, if any */
     fun load(b: Build): Load? = if (id == "bridge") Bridge.load(b) else null
     /** which test this mission runs */
-    val test get() = if (rung == Rung.MOVABLE) TestKind.PUSH else TestKind.SHAKE
+    val test get() = if (id == "drawbridge") TestKind.LIFT else if (rung == Rung.MOVABLE) TestKind.PUSH else TestKind.SHAKE
 
     companion object {
         const val LOOKOUT_DECK = 12
@@ -64,7 +72,14 @@ class Mission(
             "Metal sliding on metal stops almost at once: friction. A wheel turning on one bolt (its axle) rolls instead of sliding, so a small push carries it far. Wheels must face the way you want to go.",
             "El metal que se arrastra sobre metal se detiene casi enseguida: es la fricción. Una rueda que gira sobre un perno (su eje) rueda en vez de arrastrarse, así que un empujón la lleva lejos. Las ruedas deben mirar hacia donde quieres ir.",
         )
-        val ALL = listOf(LOOKOUT, BRIDGE, CART)
+        val DRAWBRIDGE = Mission(
+            "drawbridge", 4, Rung.MOVABLE, "Drawbridge", "Puente levadizo",
+            "Build a deck across the river that swings on one bolt at one bank and rests on the other. The test winches it open, then lets it go: it must open wide and come back down level.",
+            "Construye un tablero sobre el río que gire sobre un perno en una orilla y se apoye en la otra. La prueba lo abre con un torno y lo suelta: debe abrirse mucho y volver a bajar nivelado.",
+            "A hinge is a joint you want to move: one bolt, with its line across the way the deck swings. Lock it with two bolts and it can't open; forget the far bank and it won't land level. Gravity brings it home.",
+            "Una bisagra es una unión que debe moverse: un perno, atravesado al sentido en que gira el tablero. Con dos pernos no abre; sin la otra orilla no baja nivelado. La gravedad lo trae de vuelta.",
+        )
+        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE)
         fun byId(id: String?) = ALL.firstOrNull { it.id == id } ?: LOOKOUT
     }
 }
@@ -81,7 +96,8 @@ object Bridge {
     private fun flatAt(b: Build, x: Int, y: Int, z: Int): Boolean {
         val id = b.at(x, y, z) ?: return false
         if (id == Build.BASE_ID) return false
-        return b.piece(id)?.size?.get(1) == 1
+        val p = b.piece(id) ?: return false
+        return p.kind != Kind.BRACE && p.size[1] == 1
     }
     private fun roadRow(b: Build, y: Int, z: Int) = (RIVER_X0 - 1..RIVER_X1 + 1).all { flatAt(b, it, y, z) }
 
@@ -102,6 +118,25 @@ object Bridge {
         for (cx in (mid - 1f).toInt() until (mid + 1f).toInt()) for (cz in kotlin.math.floor(zc - 1f).toInt() until kotlin.math.ceil(zc + 1f).toInt())
             for (cy in Build.H - 1 downTo y) if (b.at(cx, cy, cz) != null) { top = maxOf(top, cy + 1); break }
         return Load(mid - 1f, top + 0.6f, zc - 1f, 2f, 1.4f, 2f, LOAD_MASS, top.toFloat())
+    }
+}
+
+/**
+ * The drawbridge: the same river as the bridge. The deck is whatever carries the road over the middle of the
+ * river; it must hang on a front-back bolt (a pivot whose line runs along z, across the river) so it can swing up.
+ */
+object Drawbridge {
+    /** the piece of the road over the river's middle (null when there is no road) */
+    fun deck(b: Build): Int? {
+        val r = Bridge.road(b) ?: return null
+        return b.at((Bridge.RIVER_X0 + Bridge.RIVER_X1) / 2, r[0], r[1])
+    }
+    /** the deck swings on a front-back pivot */
+    fun hinged(b: Build): Boolean {
+        val d = deck(b) ?: return false
+        val j = b.joints()
+        val gi = j.groups.indexOfFirst { g -> g.any { it.id == d } }
+        return j.hinges.any { (it.a == gi || it.b == gi) && it.axis == 2 }
     }
 }
 
@@ -145,6 +180,53 @@ object Demo {
             b.bolts.add(Bolt(p.id, o, c[0], c[1], c[2], c[0], c[1] + 1, c[2]))
         }
         b.bolts.removeAll { it.a == Build.BASE_ID || it.b == Build.BASE_ID }
+    }
+
+    /**
+     * A drawbridge: a locked pair of pillars on the near bank, a deck lying in front of them on one front-back
+     * bolt, and a locked low stand on the far bank for it to rest on.
+     * [hinge]: 1 = one bolt (it swings), 2 = a second bolt locks it, 0 = no bolt at all.
+     */
+    fun drawbridge(b: Build, hinge: Int = 1) {
+        b.reset()
+        val n1 = b.placeExact(Kind.BEAM5, Axis.Y, 2, 1, 5)!!; val n2 = b.placeExact(Kind.BEAM5, Axis.Y, 3, 1, 5)!!
+        val f1 = b.placeExact(Kind.BEAM3, Axis.Y, 8, 1, 6)!!; val f2 = b.placeExact(Kind.BEAM3, Axis.Y, 9, 1, 6)!!
+        val ft = b.placeExact(Kind.BEAM3, Axis.X, 8, 4, 6)!!
+        val deck = b.placeExact(Kind.BEAM9, Axis.X, 2, 5, 6)!!
+        fun bolt(p: Piece, q: Piece, a: IntArray, c: IntArray) = b.bolts.add(Bolt(p.id, q.id, a[0], a[1], a[2], c[0], c[1], c[2]))
+        val base = b.piece(Build.BASE_ID)!!
+        // near pillars: to the base, and two bolts to each other
+        bolt(n1, base, intArrayOf(2, 1, 5), intArrayOf(2, 0, 5)); bolt(n2, base, intArrayOf(3, 1, 5), intArrayOf(3, 0, 5))
+        bolt(n1, n2, intArrayOf(2, 2, 5), intArrayOf(3, 2, 5)); bolt(n1, n2, intArrayOf(2, 4, 5), intArrayOf(3, 4, 5))
+        // far stand: the same, with a short beam across the top for the deck to land on
+        bolt(f1, base, intArrayOf(8, 1, 6), intArrayOf(8, 0, 6)); bolt(f2, base, intArrayOf(9, 1, 6), intArrayOf(9, 0, 6))
+        bolt(f1, f2, intArrayOf(8, 1, 6), intArrayOf(9, 1, 6)); bolt(f1, f2, intArrayOf(8, 3, 6), intArrayOf(9, 3, 6))
+        bolt(ft, f1, intArrayOf(8, 4, 6), intArrayOf(8, 3, 6)); bolt(ft, f2, intArrayOf(9, 4, 6), intArrayOf(9, 3, 6))
+        // the hinge: the deck's near end to the near pillar, front to back
+        if (hinge >= 1) bolt(deck, n1, intArrayOf(2, 5, 6), intArrayOf(2, 5, 5))
+        if (hinge >= 2) bolt(deck, n2, intArrayOf(3, 5, 6), intArrayOf(3, 5, 5))
+    }
+
+    /**
+     * A square frame hanging off a locked tower: two arms out from the tower and a post joining their ends,
+     * every corner one front-back bolt, so it folds like a parallelogram. [brace]: a diagonal strip across it.
+     */
+    fun frame(b: Build, brace: Boolean) {
+        b.reset()
+        val t1 = b.placeExact(Kind.BEAM9, Axis.Y, 5, 1, 5)!!; val t2 = b.placeExact(Kind.BEAM9, Axis.Y, 6, 1, 5)!!
+        val top = b.placeExact(Kind.BEAM5, Axis.X, 6, 8, 6)!!; val low = b.placeExact(Kind.BEAM5, Axis.X, 6, 4, 6)!!
+        val post = b.placeExact(Kind.BEAM5, Axis.Y, 10, 4, 5)!!
+        val base = b.piece(Build.BASE_ID)!!
+        fun bolt(p: Piece, q: Piece, a: IntArray, c: IntArray) = b.bolts.add(Bolt(p.id, q.id, a[0], a[1], a[2], c[0], c[1], c[2]))
+        bolt(t1, base, intArrayOf(5, 1, 5), intArrayOf(5, 0, 5)); bolt(t2, base, intArrayOf(6, 1, 5), intArrayOf(6, 0, 5))
+        bolt(t1, t2, intArrayOf(5, 2, 5), intArrayOf(6, 2, 5)); bolt(t1, t2, intArrayOf(5, 7, 5), intArrayOf(6, 7, 5))
+        bolt(top, t2, intArrayOf(6, 8, 6), intArrayOf(6, 8, 5)); bolt(low, t2, intArrayOf(6, 4, 6), intArrayOf(6, 4, 5))
+        bolt(top, post, intArrayOf(10, 8, 6), intArrayOf(10, 8, 5)); bolt(low, post, intArrayOf(10, 4, 6), intArrayOf(10, 4, 5))
+        if (brace) {
+            // from the low arm's tower end to the top arm's far end, in front of the arms
+            val a = Hit(6, 4, 6, 0, 0, 1, low.id, 0f); val c = Hit(10, 8, 6, 0, 0, 1, top.id, 0f)
+            b.placeBrace(b.braceProposal(a, c)!!, 0, 0, 1)
+        }
     }
 
     /**
