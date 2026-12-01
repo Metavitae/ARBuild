@@ -22,6 +22,7 @@ import com.metavitae.arbuild.engine.Cart
 import com.metavitae.arbuild.engine.Group
 import com.metavitae.arbuild.engine.Hit
 import com.metavitae.arbuild.engine.Kit
+import com.metavitae.arbuild.engine.Likeness
 import com.metavitae.arbuild.engine.Kind
 import com.metavitae.arbuild.engine.Load
 import com.metavitae.arbuild.engine.Mission
@@ -80,6 +81,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     /** a kit being built step by step (null = the mission's own free build) */
     @Volatile var kit: Kit? = null; private set
     @Volatile var kitStep = 0; private set
+    /** 0.6.2: true = the manual's green ghosts lead step by step; false = free build from the picture, scored (founder Nov 30) */
+    @Volatile var kitGuided = false; private set
+    private var kitModel: Build? = null
     private var kitGhost: FloatBuffer? = null; private var kitBolts: FloatBuffer? = null
     /** the test this build runs: the kit's, or the mission's */
     private val testKind get() = kit?.test ?: mission.test
@@ -228,8 +232,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val kind = t[0].toInt(); val x = t[1]; val y = t[2]
             if (kind == 3) { clearPreview(); braceA = null; downOnBuild = false; continue }   // a pinch began: drop what the finger was doing
             if (phase != Phase.BUILD || sim != null) { if (kind == 2) tapAt = floatArrayOf(x, y); if (!arOn) orbit(kind, x, y); continue }
-            if (kit != null) {
-                // a kit: no free placing; the next step's ghost is fixed, a tap near it with the right tool puts it in
+            if (kit != null && kitGuided) {
+                // a kit with the manual on the base: no free placing; the next step's ghost is fixed, a tap near it with the right tool puts it in
                 when (kind) {
                     0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false; downOnBuild = pick(x, y) != null }
                     1 -> { if (hypot(x - downX, y - downY) > 12f * a.density) moved = true; if (!arOn && moved) orbit(1, x, y); lastX = x; lastY = y }
@@ -389,7 +393,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     fun doUndo() = post {
         if (phase != Phase.BUILD || sim != null || carry != null) return@post
         val k = kit
-        if (k != null) { if (kitStep > 0) { kitStep--; k.apply(build, tray, kitStep); rebuildAll(); a.sound(Sfx.TICK, 0.9f, 0.5f); changed() }; return@post }
+        if (k != null && kitGuided) { if (kitStep > 0) { kitStep--; k.apply(build, tray, kitStep); rebuildAll(); a.sound(Sfx.TICK, 0.9f, 0.5f); changed() }; return@post }
         when (val u = undo.removeLastOrNull() ?: return@post) {
             is Act.Placed -> { on(u.tray).remove(u.id); (if (u.tray) trayMeshes else meshes).remove(u.id); rebuildBolts() }   // a brace's two bolts go with it
             is Act.Bolted -> { on(u.tray).bolts.removeAll { it.same(u.b) }; rebuildBolts() }
@@ -400,7 +404,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     fun startOver() = post {
         if (phase == Phase.TEST || sim != null) endTest()
         carry = null; carryOff = null; carryMeshes = emptyList()
-        kit?.let { kitStep = 0; it.apply(build, tray, 0) } ?: run { build.reset(); tray.reset() }
+        val k = kit
+        if (k != null && kitGuided) { kitStep = 0; k.apply(build, tray, 0) } else { build.reset(); tray.reset() }
         undo.clear(); rebuildAll(); changed(); a.onCarry(false); a.diary("start over" + (kit?.let { " (kit ${it.id})" } ?: ""))
     }
     fun loadDemo(bolts: Int = 2) = post {
@@ -431,12 +436,20 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private var kitGhostTray = false
     private var kitGroup: Group? = null
     private var kitGroupMeshes: List<FloatBuffer> = emptyList()
-    fun enterKit(k: Kit, step: Int) = post {
+    /** open a kit: [guided] = the manual's ghosts on the base from [step]; else the player's own free build ([freeSave], [freeTray]) */
+    fun enterKit(k: Kit, guided: Boolean, step: Int, freeSave: String?, freeTray: String?) = post {
         if (phase == Phase.TEST || sim != null) endTest()
-        kit = k; kitStep = step.coerceIn(0, k.steps.size); carry = null; carryOff = null; carryMeshes = emptyList()
-        if (!k.apply(build, tray, kitStep)) { kitStep = 0; k.apply(build, tray, 0) }
+        kit = k; kitGuided = guided; carry = null; carryOff = null; carryMeshes = emptyList(); clearPreview()
+        kitModel = Build().also { k.apply(it, Build(Kind.TRAY), k.steps.size) }
+        if (guided) {
+            kitStep = step.coerceIn(0, k.steps.size)
+            if (!k.apply(build, tray, kitStep)) { kitStep = 0; k.apply(build, tray, 0) }
+        } else {
+            if (freeSave == null) build.reset() else build.load(freeSave)
+            if (freeTray == null) tray.reset() else tray.load(freeTray)
+        }
         undo.clear(); rebuildAll(); changed()
-        a.diary("kit: ${k.title} · step $kitStep of ${k.steps.size}")
+        a.diary("kit: ${k.title} · " + if (guided) "manual on the base, step $kitStep of ${k.steps.size}" else "own build from the picture, ${build.pieces.size - 1} pieces")
     }
     /** the tap with the right tool, near the next step's ghost (on screen: AR fingers are not precise), puts it in */
     private fun kitTap(x: Float, y: Float) {
@@ -477,7 +490,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         return floatArrayOf((r4[0] / r4[3] + 1f) / 2f * w, (1f - r4[1] / r4[3]) / 2f * h)
     }
     private fun rebuildKitGhost() {
-        val k = kit; val st = k?.steps?.getOrNull(kitStep)
+        val k = kit?.takeIf { kitGuided }; val st = k?.steps?.getOrNull(kitStep)
         kitGhostTray = st?.onTray == true
         kitGhost = st?.piece?.let { pieceMesh(it) }
         kitBolts = st?.bolts?.takeIf { it.isNotEmpty() }?.let { bs -> val o = ArrayList<Float>(); for (b in bs) { hexOf(o, b, true); hexOf(o, b, false) }; buf(o.toFloatArray()) }
@@ -488,7 +501,11 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
 
     private fun changed() {
         a.onTrayState(if (kit == null) mission else null, tray.save(), tray.pieces.size > 1, carry != null)
-        kit?.let { k -> goalMet = kitStep >= k.steps.size; a.onKitChanged(k, kitStep); return }
+        kit?.let { k ->
+            if (kitGuided) { goalMet = kitStep >= k.steps.size; a.onKitChanged(k, kitStep) }
+            else a.onKitFree(k, build.save(), tray.save(), build.pieces.size - 1)
+            return
+        }
         val loose = build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 }
         val j = build.joints()
         goalMet = mission.ready(build)
@@ -532,13 +549,16 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (s.shaking && rattleT <= -0.35f) { a.sound(Sfx.RATTLE, 0.9f + Math.random().toFloat() * 0.2f, 0.35f); rattleT = 0f }
         if (s.done) {
             val v = s.verdict()
-            val ok = v.stood && (kit?.let { kitStep >= it.steps.size } ?: mission.ready(build))
+            val k = kit
+            val like = if (k != null && !kitGuided) kitModel?.let { Likeness.of(it, build) } ?: 0f else -1f
+            val ok = v.stood && (k?.let { if (kitGuided) kitStep >= it.steps.size else like >= 0f } ?: mission.ready(build))
             a.diary("test over (${kit?.title ?: mission.title}): " + (if (v.fell.isEmpty()) "nothing fell or tipped" else "${v.fell.size} pieces fell or tipped") +
                 (if (v.behind.isNotEmpty()) " · ${v.behind.size} pieces short of the line" else "") +
                 (v.loadHeld?.let { if (it) " · block held" else " · block dropped" } ?: "") +
                 (v.opened?.let { " · opened %.0f°".format(it) } ?: "") + " · mission " + (if (ok) "PASSED" else "not yet"))
             a.sound(if (ok) Sfx.WIN else if (v.stood) Sfx.TICK else Sfx.FAIL, 1f, 0.9f)
-            a.onTestOver(v, ok)
+            if (like >= 0f) a.diary("kit ${k!!.id} own build: likeness %.0f%% · ".format(like * 100) + (if (v.stood) "held" else "did not hold"))
+            if (like >= 0f) a.onKitScored(k!!, v, like) else a.onTestOver(v, ok)
             shakeX = 0f; shakeZ = 0f
             phase = Phase.BUILD   // stays frozen where it ended until "Back to building"
             frozen = true

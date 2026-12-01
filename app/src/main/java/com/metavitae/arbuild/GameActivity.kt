@@ -28,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.ar.core.ArCoreApk
 import com.metavitae.arbuild.engine.Axis
+import com.metavitae.arbuild.engine.Bolt
 import com.metavitae.arbuild.engine.Build
 import com.metavitae.arbuild.engine.Kind
 import com.metavitae.arbuild.engine.Kit
@@ -70,6 +71,7 @@ class GameActivity : Activity() {
     private lateinit var testBtn: TextView
     private lateinit var moveBtn: TextView
     private lateinit var liftBtn: TextView
+    private lateinit var manualBtn: TextView
     // the kit's picture step card (muse: IKEA manuals): big step number, the part drawn with its count, where it goes
     private lateinit var stepCard: LinearLayout
     private lateinit var stepNum: TextView
@@ -160,6 +162,12 @@ class GameActivity : Activity() {
             visibility = if (arOn) View.VISIBLE else View.GONE; setOnClickListener { sfx.play(Sfx.TICK, 1.2f, 0.4f); stage?.moveBase() }
         }
         root.addView(moveBtn, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(72), dp(12), 0) })
+        // 0.6.2: a kit's manual, only when the player asks for it (founder Nov 30)
+        manualBtn = text(T("Manual", "Manual"), 13f, Color.WHITE).apply {
+            setPadding(dp(14), dp(8), dp(14), dp(8)); background = round(Color.argb(90, 232, 182, 90), BRASS, 30); visibility = View.GONE
+            setOnClickListener { sfx.play(Sfx.TICK, 1.2f, 0.4f); kit?.let { showManual(it, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) } }
+        }
+        root.addView(manualBtn, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(if (arOn) 116 else 72), dp(12), 0) })
 
         // ---- bottom: tools
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(10)); background = round(INK, Color.argb(60, 150, 190, 230), 22) }
@@ -381,7 +389,7 @@ class GameActivity : Activity() {
     /** after every change: keep the mission's tray, and show "Lift group" when there is something on it */
     fun onTrayState(m: Mission?, save: String, has: Boolean, carrying: Boolean) {
         if (m != null) prefs.edit().putString("tray_${m.id}", save).apply()
-        runOnUiThread { liftBtn.visibility = if (kit == null && (has || carrying)) View.VISIBLE else View.GONE }
+        runOnUiThread { liftBtn.visibility = if ((kit == null || stage?.kitGuided == false) && (has || carrying)) View.VISIBLE else View.GONE }
     }
     fun onCarry(c: Boolean) = runOnUiThread {
         liftBtn.text = if (c) T("Put back", "Regresar") else T("Lift group", "Levantar grupo")
@@ -523,7 +531,8 @@ class GameActivity : Activity() {
                 val missingParts = k.needs - toolKinds().toSet()
                 val sub = when {
                     !open -> T("Needs: ", "Necesita: ") + missingParts.joinToString { labelOf(it) } + T(" (keep going in the missions)", " (sigue con las misiones)")
-                    step in 1 until k.steps.size -> T("${k.inspired} · step $step of ${k.steps.size}", "${k.inspiredEs} · paso $step de ${k.steps.size}")
+                    bestLine(k) != null -> bestLine(k)!!.second
+                    step in 1 until k.steps.size && prefs.getBoolean("kitguided_${k.id}", false) -> T("${k.inspired} · step $step of ${k.steps.size}", "${k.inspiredEs} · paso $step de ${k.steps.size}")
                     else -> T("${k.inspired} · ${k.steps.size} steps", "${k.inspiredEs} · ${k.steps.size} pasos")
                 }
                 row.addView(text(sub, 12f, Color.argb(200, 255, 255, 255)).apply { gravity = Gravity.START; setPadding(0, dp(3), 0, 0) })
@@ -535,14 +544,158 @@ class GameActivity : Activity() {
     }
     private fun enterKit(k: Kit) {
         kit = k; prefs.edit().putString("kit", k.id).apply()
-        val step = prefs.getInt("kitstep_${k.id}", 0)
-        stage?.enterKit(k, step)
+        val guided = prefs.getBoolean("kitguided_${k.id}", false)
+        stage?.enterKit(k, guided, prefs.getInt("kitstep_${k.id}", 0), prefs.getString("kitfree_${k.id}", null), prefs.getString("kittray_${k.id}", null))
         testBtn.text = testLabel(k.test)
+        manualBtn.visibility = View.VISIBLE
+        // a fresh free build starts from the picture of the model and its parts
+        if (!guided && prefs.getString("kitfree_${k.id}", null).let { it == null || it.isEmpty() }) ui.post { showModelCard(k) }
+    }
+    private fun setGuided(k: Kit, g: Boolean) {
+        prefs.edit().putBoolean("kitguided_${k.id}", g).apply()
+        if (g) prefs.edit().putBoolean("kitman_${k.id}", true).apply()
+        diary(if (g) "kit ${k.id}: manual on the base" else "kit ${k.id}: own build from the picture")
+        card.visibility = View.GONE; enterKit(k)
+    }
+    /** from the game: the player's own kit build changed (kept per kit) */
+    fun onKitFree(k: Kit, save: String, traySave: String, pieces: Int) {
+        prefs.edit().putString("kitfree_${k.id}", save).putString("kittray_${k.id}", traySave).apply()
+        runOnUiThread {
+            if (kit != k) return@runOnUiThread
+            kitPulse?.cancel(); kitPulse = null; kitPulsed?.let { it.scaleX = 1f; it.scaleY = 1f }; kitPulsed = null
+            missionTitle.text = T("Kit · ${k.title}", "Kit · ${k.titleEs}") + (bestLine(k)?.let { "  " + it.first } ?: "") + "  ▾"
+            stepCard.visibility = View.GONE; missionLine.visibility = View.VISIBLE
+            missionLine.text = if (pieces == 0) T("Build it from the picture · Manual if you need it", "Ármalo según el dibujo · Manual si lo necesitas")
+                               else T("Your build: $pieces pieces · “${testLabel(k.test)}” to score it", "Tu modelo: $pieces piezas · “${testLabel(k.test)}” para puntuar")
+            testBtn.text = testLabel(k.test)
+        }
+    }
+
+    // ---------------------------------------------------------------- the model card, the manual, the score (0.6.2)
+    private class IsoCell(val x: Int, val y: Int, val z: Int, val kind: Kind, val lit: Boolean)
+    private class IsoScene(val cells: List<IsoCell>, val bolts: List<FloatArray>, val n: Int, val tray: Boolean, val grey: Boolean)
+    private fun sceneOf(b: Build, lit: Set<Int>, litBolts: List<Bolt>, grey: Boolean) = IsoScene(
+        b.pieces.filter { it.id != Build.BASE_ID }.flatMap { p -> p.cells().map { IsoCell(it[0], it[1], it[2], p.kind, p.id in lit) } },
+        litBolts.map { floatArrayOf(it.px, it.py, it.pz) }, b.n, b.baseKind == Kind.TRAY, grey)
+    private fun finished(k: Kit) = Build().also { k.apply(it, Build(Kind.TRAY), k.steps.size) }
+    /** manual page for step [i]: what was there in pale grey, the new part in colour (the IKEA way) */
+    private fun manualScene(k: Kit, i: Int): IsoScene {
+        val st = k.steps[i]
+        val b = Build(); val t = Build(Kind.TRAY)
+        k.apply(b, t, i); val before = b.pieces.map { it.id }.toSet()
+        k.apply(b, t, i + 1)
+        return when {
+            st.attach != null -> sceneOf(b, b.pieces.map { it.id }.filter { it !in before }.toSet(), emptyList(), true)
+            st.onTray -> sceneOf(t, if (st.piece != null) setOf(t.pieces.maxOf { it.id }) else emptySet(), st.bolts, true)
+            else -> sceneOf(b, if (st.piece != null) setOf(b.pieces.maxOf { it.id }) else emptySet(), st.bolts, true)
+        }
+    }
+    private fun partsList(k: Kit): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val counts = k.steps.mapNotNull { it.piece?.kind }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }
+        val bolts = k.steps.sumOf { it.bolts.size }
+        val items: List<Pair<Kind?, Int>> = counts + (null to bolts)
+        for (row in items.chunked(3)) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            for ((kd, n) in row) {
+                r.addView(text("$n×", 14f, BRASS).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(dp(34), -2))
+                r.addView(PartIcon().apply { show(if (kd == null) ICON_BOLT else ICON_PIECE, kd) }, LinearLayout.LayoutParams(dp(54), dp(28)))
+            }
+            box.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+        return box
+    }
+    private fun showModelCard(k: Kit) {
+        card.removeAllViews()
+        card.addView(text(T(k.title, k.titleEs), 22f, Color.WHITE))
+        card.addView(text(T(k.inspired, k.inspiredEs), 12f, Color.argb(160, 255, 255, 255)))
+        card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(8) })
+        card.addView(partsList(k))
+        card.addView(text(T("Build it your way, anywhere on the base. The test scores how alike it is and whether it holds. The manual is there if you need it.", "Ármalo a tu manera, en cualquier parte de la base. La prueba puntúa cuánto se parece y si aguanta. El manual está si lo necesitas."), 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(12)) })
+        card.addView(button(T("Build it", "Armarlo")) { card.visibility = View.GONE })
+        card.addView(text(T("Manual", "Manual"), 14f, BRASS).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { showManual(k, 0) } })
+        card.visibility = View.VISIBLE
+    }
+    private fun showManual(k: Kit, page: Int) {
+        val guided = stage?.kitGuided == true
+        val n = k.steps.size
+        val pg = page.coerceIn(0, n)
+        if (pg >= 1 && !guided && !prefs.getBoolean("kitman_${k.id}", false)) { prefs.edit().putBoolean("kitman_${k.id}", true).apply(); diary("kit ${k.id}: manual opened") }
+        card.removeAllViews()
+        card.addView(text(T("Manual · ${k.title}", "Manual · ${k.titleEs}"), 15f, BRASS))
+        if (pg == 0) {
+            card.addView(text(T("Parts", "Piezas"), 22f, Color.WHITE).apply { setPadding(0, dp(6), 0, dp(4)) })
+            card.addView(partsList(k))
+            card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(8) })
+        } else {
+            val st = k.steps[pg - 1]
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            head.addView(text("$pg", 30f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+            head.addView(text(if (st.piece != null || st.attach != null) "1×" else "${st.bolts.size}×", 18f, BRASS).apply { setPadding(dp(12), 0, dp(4), 0) })
+            head.addView(PartIcon().apply { show(if (st.attach != null) ICON_GROUP else if (st.piece == null) ICON_BOLT else ICON_PIECE, st.piece?.kind) }, LinearLayout.LayoutParams(dp(80), dp(36)))
+            head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            head.addView(WhereIcon().apply { show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL) }, LinearLayout.LayoutParams(dp(66), dp(36)))
+            card.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            card.addView(IsoPicture().apply { scene = manualScene(k, pg - 1) }, LinearLayout.LayoutParams(-1, dp(230)).apply { topMargin = dp(4) })
+        }
+        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        nav.addView(chip("‹") { if (pg > 0) { sfx.play(Sfx.TICK, 1.1f, 0.3f); showManual(k, pg - 1) } }.apply { alpha = if (pg > 0) 1f else 0.3f })
+        nav.addView(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 13f, Color.argb(200, 255, 255, 255)), LinearLayout.LayoutParams(0, -2, 1f))
+        nav.addView(chip("›") { if (pg < n) { sfx.play(Sfx.TICK, 1.3f, 0.3f); showManual(k, pg + 1) } }.apply { alpha = if (pg < n) 1f else 0.3f })
+        card.addView(nav, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(10) })
+        card.addView(button(T("Close", "Cerrar")) { card.visibility = View.GONE })
+        card.addView(text(if (guided) T("Build on my own (scored)", "Armarlo por mi cuenta (con puntos)") else T("Guide me on the base", "Guíame sobre la base"), 13f, BRASS).apply {
+            setPadding(0, dp(14), 0, 0); setOnClickListener { setGuided(k, !guided) } })
+        card.visibility = View.VISIBLE
+    }
+    /** best result of a kit: stars text and a short line, or null */
+    private fun bestLine(k: Kit): Pair<String, String>? {
+        val pts = prefs.getInt("kitbest_${k.id}", -1); if (pts < 0) return null
+        val st = prefs.getInt("kitstars_${k.id}", 0); val pct = prefs.getInt("kitpct_${k.id}", 0)
+        val stars = "★".repeat(st) + "☆".repeat(3 - st)
+        return stars to "$stars $pct% · $pts " + T("pts", "pts") + (if (prefs.getBoolean("kitnoman_${k.id}", false)) T(" · No manual", " · Sin manual") else "")
+    }
+    /** from the game: a free kit build was tested and compared with the model */
+    fun onKitScored(k: Kit, v: Verdict, like: Float) = runOnUiThread {
+        testBtn.alpha = 1f; hintView.visibility = View.GONE
+        val held = v.stood
+        val pct = Math.round(like * 100)
+        val stars = if (!held) 0 else if (pct >= 95) 3 else if (pct >= 80) 2 else 1
+        val noMan = !prefs.getBoolean("kitman_${k.id}", false) && stars >= 2
+        val points = if (held) pct * 10 + stars * 100 + (if (noMan) 250 else 0) else pct * 5
+        val e = prefs.edit()
+        val bestBefore = prefs.getInt("kitbest_${k.id}", -1)
+        if (points > bestBefore) e.putInt("kitbest_${k.id}", points).putInt("kitpct_${k.id}", pct)
+        if (stars > prefs.getInt("kitstars_${k.id}", 0)) e.putInt("kitstars_${k.id}", stars)
+        if (noMan) e.putBoolean("kitnoman_${k.id}", true)
+        if (stars >= 1) e.putBoolean("kit_done_${k.id}", true)
+        e.apply()
+        diary("kit ${k.id} scored: $pct% alike · " + (if (held) "held" else "did not hold") + " · $stars stars · $points points" + (if (noMan) " · no manual" else ""))
+        card.removeAllViews()
+        card.addView(text("★".repeat(stars) + "☆".repeat(3 - stars), 40f, BRASS))
+        card.addView(text(if (held) (if (k.test == TestKind.SHAKE) T("It held!", "¡Aguantó!") else T("It rolled!", "¡Rodó!")) else (if (k.test == TestKind.SHAKE) T("It fell", "Se cayó") else T("It didn't make it", "No lo logró")), 22f, Color.WHITE))
+        card.addView(text(T("Looks $pct% like the model", "Se parece $pct% al modelo"), 15f, Color.argb(230, 255, 255, 255)).apply { setPadding(0, dp(6), 0, 0) })
+        if (noMan) card.addView(text(T("Badge: No manual", "Insignia: Sin manual"), 14f, Color.WHITE).apply { setPadding(dp(14), dp(6), dp(14), dp(6)); background = round(Color.argb(110, 232, 182, 90), BRASS, 30) },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+        card.addView(text(T("$points points", "$points puntos") + (if (points > bestBefore && bestBefore >= 0) T(" · new best!", " · ¡nuevo récord!") else if (bestBefore >= 0) T(" · best $bestBefore", " · récord $bestBefore") else ""), 16f, BRASS).apply { setPadding(0, dp(10), 0, 0) })
+        val tip = when {
+            !held -> T("Something moved: bolt loose pieces, two bolts lock a joint.", "Algo se movió: atornilla las piezas sueltas, dos pernos fijan una unión.")
+            pct < 80 -> T("Compare it with the picture: some parts are missing or in another place.", "Compáralo con el dibujo: faltan piezas o están en otro lugar.")
+            pct < 95 -> T("Close! A few pieces differ from the model.", "¡Casi! Algunas piezas no coinciden con el modelo.")
+            else -> T("Just like the model.", "Igual que el modelo.")
+        }
+        card.addView(text(tip, 13f, Color.argb(200, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+        card.addView(text(T(k.lesson, k.lessonEs), 12f, Color.argb(160, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(14)) })
+        card.addView(button(T("Back to building", "Volver a construir")) { card.visibility = View.GONE; stage?.backToBuilding() })
+        card.addView(text(T("The model", "El modelo"), 14f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(12), 0, 0); setOnClickListener { stage?.backToBuilding(); showModelCard(k) } })
+        card.addView(text(T("Kits", "Kits"), 14f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0); setOnClickListener { stage?.backToBuilding(); showKits() } })
+        card.alpha = 0f; card.visibility = View.VISIBLE; card.animate().alpha(1f).setStartDelay(300).setDuration(300).start()
     }
     private fun leaveKit() {
         if (kit == null) return
         kit = null; prefs.edit().remove("kit").apply()
         kitPulse?.cancel(); kitPulse = null; kitPulsed = null; toolBtns.forEach { it.second.scaleX = 1f; it.second.scaleY = 1f }; testBtn.scaleX = 1f; testBtn.scaleY = 1f
+        manualBtn.visibility = View.GONE
         stepCard.visibility = View.GONE; missionLine.visibility = View.VISIBLE
     }
     private var kitPulse: android.animation.ValueAnimator? = null
@@ -634,7 +787,7 @@ class GameActivity : Activity() {
         val ladder = listOf(Rung.STATIONARY to T("Still", "Quietas"), Rung.MOVABLE to T("Moving", "Móviles"), Rung.TENSION to T("Tension", "Tensión"), Rung.MOTORIZED to T("Motors", "Motores"), Rung.ROBOTICS to T("Robots", "Robots"))
         card.addView(text(ladder.joinToString("  ›  ") { (r, n) -> if (Mission.ALL.any { it.rung == r && unlocked(it) }) n else "🔒$n" }, 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(14)) })
         card.addView(button(T("Build", "Construir")) { card.visibility = View.GONE; prefs.edit().putBoolean("seen_help", true).apply() })
-        card.addView(text(T("Start over", "Empezar de nuevo"), 13f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; stage?.startOver() } })
+        card.addView(text(T("Start over", "Empezar de nuevo"), 13f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; kit?.let { k -> if (stage?.kitGuided == false) prefs.edit().remove("kitman_${k.id}").apply() }; stage?.startOver() } })
         card.visibility = View.VISIBLE
     }
 
@@ -710,8 +863,58 @@ class GameActivity : Activity() {
         setOnClickListener { sfx.play(Sfx.TICK, 1.2f, 0.4f); go() }
     }
 
+    // ---------------------------------------------------------------- manual pictures: isometric line drawings (the IKEA idea, our own look)
+    private inner class IsoPicture : View(this@GameActivity) {
+        var scene: IsoScene? = null; set(v) { field = v; invalidate() }
+        private val pf = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ps = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f; color = Color.argb(170, 25, 28, 34) }
+        private fun rgb(k: Kind) = when (k) {
+            Kind.PLATE -> intArrayOf(51, 102, 178); Kind.WHEEL -> intArrayOf(62, 64, 70); Kind.BRACKET -> intArrayOf(158, 168, 158)
+            Kind.BEAM9, Kind.BRACE -> intArrayOf(143, 150, 163); Kind.AXLE -> intArrayOf(209, 214, 224); else -> intArrayOf(178, 184, 194)
+        }
+        override fun onDraw(c: Canvas) {
+            val sc = scene ?: return
+            val n = sc.n.toFloat()
+            fun px(x: Float, z: Float) = (x - z) * 0.866f
+            fun py(x: Float, y: Float, z: Float) = (x + z) * 0.5f - y
+            var x0 = 1e9f; var x1 = -1e9f; var y0 = 1e9f; var y1 = -1e9f
+            fun grow(x: Float, y: Float, z: Float) { val a = px(x, z); val b = py(x, y, z); x0 = minOf(x0, a); x1 = maxOf(x1, a); y0 = minOf(y0, b); y1 = maxOf(y1, b) }
+            for (p in listOf(0f to 0f, n to 0f, 0f to n, n to n)) { grow(p.first, 0f, p.second); grow(p.first, 1f, p.second) }
+            for (cl in sc.cells) for (dx in 0..1) for (dz in 0..1) grow(cl.x + dx.toFloat(), cl.y + 1f, cl.z + dz.toFloat())
+            val s = minOf(width / (x1 - x0), height / (y1 - y0)) * 0.94f
+            val ox = (width - (x1 - x0) * s) / 2f - x0 * s; val oy = (height - (y1 - y0) * s) / 2f - y0 * s
+            fun quad(pts: List<FloatArray>, r: Int, g: Int, b: Int, shade: Float) {
+                val path = Path()
+                for ((i, q) in pts.withIndex()) { val X = ox + px(q[0], q[2]) * s; val Y = oy + py(q[0], q[1], q[2]) * s; if (i == 0) path.moveTo(X, Y) else path.lineTo(X, Y) }
+                path.close()
+                pf.style = Paint.Style.FILL; pf.color = Color.rgb((r * shade).toInt().coerceIn(0, 255), (g * shade).toInt().coerceIn(0, 255), (b * shade).toInt().coerceIn(0, 255))
+                c.drawPath(path, pf); c.drawPath(path, ps)
+            }
+            fun f(x: Float, y: Float, z: Float) = floatArrayOf(x, y, z)
+            // the mat: the base (or the tray) as a slab
+            val mat = if (sc.grey) intArrayOf(222, 222, 216) else if (sc.tray) intArrayOf(120, 104, 82) else intArrayOf(76, 84, 98)
+            quad(listOf(f(0f, 1f, 0f), f(n, 1f, 0f), f(n, 1f, n), f(0f, 1f, n)), mat[0], mat[1], mat[2], 1f)
+            quad(listOf(f(n, 0f, 0f), f(n, 1f, 0f), f(n, 1f, n), f(n, 0f, n)), mat[0], mat[1], mat[2], 0.8f)
+            quad(listOf(f(0f, 0f, n), f(n, 0f, n), f(n, 1f, n), f(0f, 1f, n)), mat[0], mat[1], mat[2], 0.65f)
+            val occ = HashSet<Long>(); fun k(x: Int, y: Int, z: Int) = ((x + 64).toLong() shl 16) or ((y + 64).toLong() shl 8) or (z + 64).toLong()
+            for (cl in sc.cells) occ.add(k(cl.x, cl.y, cl.z))
+            for (cl in sc.cells.sortedBy { it.x + it.y + it.z }) {
+                val col = if (sc.grey && !cl.lit) intArrayOf(236, 236, 232) else rgb(cl.kind)
+                val x = cl.x.toFloat(); val y = cl.y.toFloat(); val z = cl.z.toFloat()
+                if (k(cl.x, cl.y + 1, cl.z) !in occ) quad(listOf(f(x, y + 1, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), col[0], col[1], col[2], 1f)
+                if (k(cl.x + 1, cl.y, cl.z) !in occ) quad(listOf(f(x + 1, y, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x + 1, y, z + 1)), col[0], col[1], col[2], 0.8f)
+                if (k(cl.x, cl.y, cl.z + 1) !in occ) quad(listOf(f(x, y, z + 1), f(x + 1, y, z + 1), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), col[0], col[1], col[2], 0.64f)
+            }
+            // the bolts this step puts in
+            for (b in sc.bolts) {
+                val X = ox + px(b[0], b[2]) * s; val Y = oy + py(b[0], b[1], b[2]) * s
+                pf.style = Paint.Style.FILL; pf.color = BRASS; c.drawCircle(X, Y, s * 0.32f, pf); c.drawCircle(X, Y, s * 0.32f, ps)
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- the step card's pictures (drawn, not photos: our own look)
-    inner class PartIcon : View(this@GameActivity) {
+    private inner class PartIcon : View(this@GameActivity) {
         private var mode = ICON_PIECE; private var kind: Kind? = null
         private val pf = Paint(Paint.ANTI_ALIAS_FLAG)
         fun show(m: Int, k: Kind?) { mode = m; kind = k; invalidate() }
@@ -759,7 +962,7 @@ class GameActivity : Activity() {
     }
 
     /** where the step happens: the side tray, the model, or the tray's group onto the model */
-    inner class WhereIcon : View(this@GameActivity) {
+    private inner class WhereIcon : View(this@GameActivity) {
         private var where = WHERE_MODEL
         private val pf = Paint(Paint.ANTI_ALIAS_FLAG)
         fun show(w: Int) { where = w; invalidate() }

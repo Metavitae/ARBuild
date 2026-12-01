@@ -309,4 +309,27 @@ class EngineTest {
         assertTrue(b.bolts.any { it.a == ids[post.id] && it.b == ids[1] })
         tray.clearPieces(); assertEquals(1, tray.pieces.size)
     }
+
+    // ------------------------------------------------------------ 0.6.2: likeness to a kit's model
+
+    @Test fun likenessToTheModel() {
+        val k = Kit.SKYSCRAPER
+        val model = Build(); k.apply(model, Build(Kind.TRAY), k.steps.size)
+        assertEquals("the model itself", 1f, Likeness.of(model, model), 1e-4f)
+        // the same model built elsewhere on the base, turned a quarter
+        val moved = Build(); val g = model.group().turned()
+        val off = moved.groupProposal(g, 1, 1, 1)!!; moved.placeGroup(g, off[0], off[1], off[2])
+        assertEquals("shifted and turned still counts", 1f, Likeness.of(model, moved), 1e-4f)
+        // only the four legs and the floor: about half
+        val half = Build(); k.apply(half, Build(Kind.TRAY), 13)
+        val l = Likeness.of(model, half)
+        println("likeness: legs + ties + floor = %.2f".format(l))
+        assertTrue(l in 0.4f..0.8f)
+        val noSpire = Build(); k.apply(noSpire, Build(Kind.TRAY), 17); val tray = Build(Kind.TRAY); k.apply(Build(), tray, 0)
+        val ns = Likeness.of(model, noSpire); println("likeness: everything but the spire tier (step 17) = %.2f".format(ns))
+        assertEquals("nothing built", 0f, Likeness.of(model, Build()), 1e-4f)
+        // a different model scores low
+        val car = Build(); Kit.TOY_CAR.apply(car, Build(Kind.TRAY), Kit.TOY_CAR.steps.size)
+        val c = Likeness.of(model, car); println("likeness: toy car vs skyscraper = %.2f".format(c)); assertTrue(c < 0.4f)
+    }
 }
