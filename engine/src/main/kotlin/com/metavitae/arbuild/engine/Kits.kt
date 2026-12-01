@@ -7,8 +7,10 @@ package com.metavitae.arbuild.engine
  *
  * A kit is an ordered list of steps, recorded from a real build so every step is known to fit:
  * a piece step puts in one piece (a brace comes with the two bolts at its ends), a bolt step fastens the newest piece.
+ * 0.6.1 (founder: groups first, then join them; muses Lego for building, IKEA for manuals): steps can happen on the
+ * side tray ([onTray]), and an [attach] step lifts the tray's group onto the model, moved by (dx, dy, dz).
  */
-class KitStep(val piece: Piece?, val bolts: List<Bolt>)
+class KitStep(val piece: Piece?, val bolts: List<Bolt>, val onTray: Boolean = false, val attach: IntArray? = null)
 
 enum class KitSet(val title: String, val titleEs: String) { LANDMARKS("Landmarks", "Monumentos"), MOVERS("Moving art", "Arte en movimiento") }
 
@@ -23,15 +25,22 @@ class Kit(
     val needs: Set<Kind> = steps.mapNotNull { it.piece?.kind }.toSet()
     val pieceCount get() = steps.count { it.piece != null }
 
-    /** a fresh build with the first [n] steps done (ids come out the same as when the kit was recorded) */
-    fun apply(b: Build, n: Int): Boolean {
-        b.reset()
-        for (st in steps.take(n)) if (!applyStep(b, st)) return false
+    /** a fresh model and tray with the first [n] steps done (ids come out the same as when the kit was recorded) */
+    fun apply(b: Build, tray: Build, n: Int): Boolean {
+        b.reset(); tray.reset()
+        for (st in steps.take(n)) if (!applyStep(b, tray, st)) return false
         return true
     }
-    private fun applyStep(b: Build, st: KitStep): Boolean {
-        st.piece?.let { if (b.placePiece(it) == null) return false }
-        b.bolts.addAll(st.bolts); return true
+    private fun applyStep(b: Build, tray: Build, st: KitStep): Boolean {
+        st.attach?.let { d -> b.placeGroup(tray.group(), d[0], d[1], d[2]) ?: return false; tray.reset(); return true }
+        val on = if (st.onTray) tray else b
+        st.piece?.let { if (on.placePiece(it) == null) return false }
+        on.bolts.addAll(st.bolts); return true
+    }
+    /** the group an attach step lifts: the tray's pieces after the steps before it */
+    fun groupAt(n: Int): Group? {
+        if (steps.getOrNull(n)?.attach == null) return null
+        val b = Build(); val t = Build(Kind.TRAY); apply(b, t, n); return t.group()
     }
 
     companion object {
@@ -49,10 +58,12 @@ class Kit(
             val t1 = p(Kind.BEAM3, Axis.X, 4, 1, 4); bolt(t1, l[0], l[1])
             val t2 = p(Kind.BEAM3, Axis.X, 4, 1, 6); bolt(t2, l[2], l[3])
             val floor = p(Kind.PLATE, Axis.X, 3, 10, 4); bolt(floor, *l.toTypedArray())
-            val c1 = p(Kind.BEAM5, Axis.Y, 4, 11, 5); bolt(c1, floor)
-            val c2 = p(Kind.BEAM5, Axis.Y, 6, 11, 5); bolt(c2, floor)
-            val cap = p(Kind.BEAM3, Axis.X, 4, 16, 5); bolt(cap, c1, c2)
-            val spire = p(Kind.BEAM5, Axis.Y, 5, 17, 5); bolt(spire, cap)
+            // the upper tier is a group: built on the tray, then set on the floor and bolted down
+            val c1 = pt(Kind.BEAM5, Axis.Y, 2, 1, 3); val c2 = pt(Kind.BEAM5, Axis.Y, 4, 1, 3)
+            val cap = pt(Kind.BEAM3, Axis.X, 2, 6, 3); boltT(cap, c1, c2)
+            val spire = pt(Kind.BEAM5, Axis.Y, 3, 7, 3); boltT(spire, cap)
+            val ids = attach(2, 10, 2)
+            bolt(floor, b.piece(ids[c1.id]!!)!!, b.piece(ids[c2.id]!!)!!)
             Kit("skyscraper", KitSet.LANDMARKS, "Stepped skyscraper", "Rascacielos escalonado",
                 "Inspired by an Art Deco skyscraper", "Inspirado en un rascacielos art déco",
                 "A wide base and floors that step in as they rise keep the weight low and over the middle, so a tall tower stays up in a shake.",
@@ -74,10 +85,13 @@ class Kit(
             brace(hit(9, 1, 9, 0, 0, 1), hit(4, 9, 9, 0, 0, 1))
             brace(hit(3, 1, 9, -1, 0, 0), hit(3, 9, 4, -1, 0, 0))
             brace(hit(9, 1, 3, 1, 0, 0), hit(9, 9, 8, 1, 0, 0))
-            val top1 = p(Kind.BEAM9, Axis.X, 2, 10, 4); bolt(top1, left, right)
-            val top2 = p(Kind.BEAM9, Axis.X, 2, 10, 8); bolt(top2, left, right)
-            val deck = p(Kind.PLATE, Axis.Z, 5, 11, 4); bolt(deck, top1, top2)
-            val spire = p(Kind.BEAM9, Axis.Y, 6, 12, 6); bolt(spire, deck)
+            // the top platform and spire are a group: built on the tray, lifted onto the ring, bolted down
+            val top1 = pt(Kind.BEAM9, Axis.X, 0, 1, 1); val top2 = pt(Kind.BEAM9, Axis.X, 0, 1, 5)
+            val deck = pt(Kind.PLATE, Axis.Z, 3, 2, 1); boltT(deck, top1, top2)
+            val spire = pt(Kind.BEAM9, Axis.Y, 4, 3, 3); boltT(spire, deck)
+            val ids = attach(2, 9, 3)
+            bolt(b.piece(ids[top1.id]!!)!!, left, right)
+            bolt(b.piece(ids[top2.id]!!)!!, left, right)
             Kit("lattice", KitSet.LANDMARKS, "Iron lattice tower", "Torre de celosía de hierro",
                 "Inspired by a 19th-century iron tower", "Inspirada en una torre de hierro del siglo XIX",
                 "A square frame can fold into a diamond; a diagonal turns it into two triangles, and a triangle can't change shape. That is why iron towers are full of crosses.",
@@ -92,8 +106,11 @@ class Kit(
             val wc = p(Kind.WHEEL, Axis.Z, 1, 1, 6); val wd = p(Kind.WHEEL, Axis.Z, 5, 1, 6)
             p(Kind.BEAM5, Axis.X, 2, 2, 5); hubs(wc, wd)
             val f1 = b.piece(b.at(2, 2, 3)!!)!!; val f2 = b.piece(b.at(2, 2, 5)!!)!!
-            val deck = p(Kind.PLATE, Axis.X, 2, 3, 3); bolt(deck, f1, f2)
-            val bar = p(Kind.BEAM3, Axis.Z, 3, 4, 3); bolt(bar, deck)
+            // the deck and roll bar are a group: built on the tray, set on the chassis, bolted down
+            val deck = pt(Kind.PLATE, Axis.X, 2, 1, 2)
+            val bar = pt(Kind.BEAM3, Axis.Z, 3, 2, 2); boltT(bar, deck)
+            val ids = attach(0, 2, 1)
+            bolt(b.piece(ids[deck.id]!!)!!, f1, f2)
             Kit("car", KitSet.MOVERS, "Toy car", "Carrito de juguete",
                 "A classic toy car", "Un carrito de juguete clásico",
                 "Each wheel turns on one bolt through its hub, so the car rolls instead of sliding. Four wheels, low and wide, keep it from tipping.",
@@ -106,6 +123,7 @@ class Kit(
 /** records a kit from a real build: every piece must fit, every bolt must join touching pieces */
 private class Maker {
     val b = Build()
+    val t = Build(Kind.TRAY)
     val steps = ArrayList<KitStep>()
     val base get() = b.piece(Build.BASE_ID)!!
 
@@ -114,11 +132,28 @@ private class Maker {
         steps.add(KitStep(p, emptyList())); return p
     }
 
+    /** a piece on the side tray */
+    fun pt(k: Kind, ax: Axis, x: Int, y: Int, z: Int, flip: Int = 0): Piece {
+        val p = t.placeExact(k, ax, x, y, z, flip) ?: error("kit: ${k.label} at $x,$y,$z $ax does not fit on the tray")
+        steps.add(KitStep(p, emptyList(), onTray = true)); return p
+    }
+
     /** one bolt step: [p] to each of [others], two bolts where their faces allow (locks), else one */
-    fun bolt(p: Piece, vararg others: Piece) {
+    fun bolt(p: Piece, vararg others: Piece) = boltOn(b, false, p, *others)
+    /** the same on the tray */
+    fun boltT(p: Piece, vararg others: Piece) = boltOn(t, true, p, *others)
+    private fun boltOn(on: Build, tray: Boolean, p: Piece, vararg others: Piece) {
         val out = ArrayList<Bolt>()
-        for (o in others) { val t = touching(p, o); require(t.isNotEmpty()) { "kit: #${p.id} ${p.kind.label} does not touch #${o.id} ${o.kind.label}" }; out += t }
-        b.bolts.addAll(out); steps.add(KitStep(null, out))
+        for (o in others) { val tc = touching(on, p, o); require(tc.isNotEmpty()) { "kit: #${p.id} ${p.kind.label} does not touch #${o.id} ${o.kind.label}" }; out += tc }
+        on.bolts.addAll(out); steps.add(KitStep(null, out, onTray = tray))
+    }
+
+    /** lift the tray's group onto the model, moved by (dx, dy, dz): it must fit and rest on the model; returns tray id -> model id */
+    fun attach(dx: Int, dy: Int, dz: Int): Map<Int, Int> {
+        val g = t.group()
+        require(b.groupFits(g, dx, dy, dz)) { "kit: the group does not fit or rest at $dx,$dy,$dz" }
+        val ids = b.placeGroup(g, dx, dy, dz)!!
+        t.reset(); steps.add(KitStep(null, emptyList(), attach = intArrayOf(dx, dy, dz))); return ids
     }
 
     /** the hub bolts of wheels, in one step */
@@ -136,10 +171,10 @@ private class Maker {
     }
 
     /** up to two bolts between p and o through faces they share, as far apart as possible */
-    private fun touching(p: Piece, o: Piece): List<Bolt> {
+    private fun touching(on: Build, p: Piece, o: Piece): List<Bolt> {
         val c = ArrayList<Bolt>()
         for (cell in p.cells()) for (d in DIRS) {
-            if (b.at(cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]) == o.id)
+            if (on.at(cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]) == o.id)
                 c.add(Bolt(p.id, o.id, cell[0], cell[1], cell[2], cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]))
         }
         if (c.size <= 1) return c

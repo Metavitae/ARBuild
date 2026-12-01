@@ -268,9 +268,11 @@ class EngineTest {
 
     @Test fun kitsBuildStepByStepAndPass() {
         for (k in Kit.ALL) {
-            for (n in 0..k.steps.size) { val b = Build(); assertTrue("${k.id}: step $n applies", k.apply(b, n)) }
-            val b = Build(); k.apply(b, k.steps.size)
+            for (n in 0..k.steps.size) { val b = Build(); val t = Build(Kind.TRAY); assertTrue("${k.id}: step $n applies", k.apply(b, t, n)) }
+            val b = Build(); val tray = Build(Kind.TRAY); k.apply(b, tray, k.steps.size)
             assertEquals(k.pieceCount, b.pieces.size - 1)
+            assertEquals("${k.id}: the tray is empty at the end", 1, tray.pieces.size)
+            assertEquals("${k.id}: one group built on the tray and attached", 1, k.steps.count { it.attach != null })
             assertTrue("${k.id}: every bolt joins pieces that exist", b.bolts.all { b.piece(it.a) != null && b.piece(it.b) != null })
             val loose = b.pieces.count { it.id != Build.BASE_ID && b.boltCount(it.id) == 0 }
             val sim = Sim(b, null, k.test); val v = sim.runAll(); sim.close()
@@ -278,5 +280,33 @@ class EngineTest {
             assertEquals("${k.id}: nothing loose", 0, loose)
             assertTrue("${k.id} passes its own test", v.stood)
         }
+    }
+
+    // ------------------------------------------------------------ 0.6.1: groups on the side tray
+
+    @Test fun groupsLiftTurnAndJoin() {
+        val tray = Build(Kind.TRAY)
+        assertEquals(10, tray.n)
+        assertNotNull("a long beam fits on the tray", tray.placeExact(Kind.BEAM9, Axis.X, 0, 1, 1))
+        val post = tray.placeExact(Kind.BEAM5, Axis.Y, 2, 2, 1)!!
+        val br = tray.placeExact(Kind.BRACKET, Axis.X, 4, 2, 1, 1)!!
+        tray.bolts.add(Bolt(post.id, 1, 2, 2, 1, 2, 1, 1)); tray.bolts.add(Bolt(post.id, Build.BASE_ID, 2, 2, 1, 2, 1, 1))
+        val g = tray.group()
+        assertEquals(3, g.pieces.size); assertTrue("bolts into the tray stay behind", g.bolts.none { it.a == Build.BASE_ID || it.b == Build.BASE_ID })
+        // four quarter turns bring every piece back to the same cells
+        var t = g; repeat(4) { t = t.turned() }
+        for ((a, b) in g.pieces.zip(t.pieces)) assertEquals(a.cells().map { it.toList() }.toSet(), b.cells().map { it.toList() }.toSet())
+        val one = g.turned()
+        assertEquals("a turned beam lies front-back", Axis.Z, one.pieces[0].axis)
+        assertEquals(br.cellCount, one.pieces[2].cellCount)
+        // onto the model: it must rest on something, and keeps its own bolts under new ids
+        val b = Build(); b.placeExact(Kind.BEAM3, Axis.Y, 0, 1, 0)
+        val off = b.groupProposal(g, 5, 1, 5)!!
+        assertTrue(b.groupFits(g, off[0], off[1], off[2]))
+        assertFalse("not floating in the air", b.groupFits(g, 0, 10, 0))
+        val ids = b.placeGroup(g, off[0], off[1], off[2])!!
+        assertEquals(4, b.pieces.size - 1); assertEquals(setOf(2, 3, 4), ids.values.toSet())
+        assertTrue(b.bolts.any { it.a == ids[post.id] && it.b == ids[1] })
+        tray.clearPieces(); assertEquals(1, tray.pieces.size)
     }
 }

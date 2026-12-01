@@ -3,7 +3,11 @@ package com.metavitae.arbuild
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.opengl.GLSurfaceView
@@ -48,6 +52,8 @@ class GameActivity : Activity() {
         const val G_BASE = 0; const val G_TOOL9 = 1; const val G_PLACED = 2; const val G_TOOLBOLT = 3; const val G_BOLTED = 4; const val G_TEST = 5
         const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5; const val H_BRACE = 6; const val H_TOO_CLOSE = 7
         const val KH_TOOL = 0; const val KH_GHOST = 1; const val KH_BOLT = 2; const val KH_DONE = 3
+        const val ICON_PIECE = 0; const val ICON_BOLT = 1; const val ICON_GROUP = 2
+        const val WHERE_TRAY = 0; const val WHERE_MODEL = 1; const val WHERE_TO_MODEL = 2
         val STEEL = Color.rgb(150, 190, 230); val BRASS = Color.rgb(232, 182, 90); val INK = Color.argb(215, 12, 15, 22)
     }
 
@@ -63,6 +69,13 @@ class GameActivity : Activity() {
     private lateinit var turnBtn: TextView
     private lateinit var testBtn: TextView
     private lateinit var moveBtn: TextView
+    private lateinit var liftBtn: TextView
+    // the kit's picture step card (muse: IKEA manuals): big step number, the part drawn with its count, where it goes
+    private lateinit var stepCard: LinearLayout
+    private lateinit var stepNum: TextView
+    private lateinit var stepCount: TextView
+    private lateinit var partIcon: PartIcon
+    private lateinit var whereIcon: WhereIcon
     private val toolBtns = ArrayList<Pair<Kind?, TextView>>()
     private val ES = Locale.getDefault().language == "es"
     private fun T(en: String, es: String) = if (ES) es else en
@@ -129,6 +142,16 @@ class GameActivity : Activity() {
         missionTitle = text("", 15f, Color.WHITE).apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD }
         missionLine = text("", 13f, Color.argb(220, 255, 255, 255)).apply { gravity = Gravity.START }
         top.addView(missionTitle); top.addView(missionLine)
+        stepCard = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0); visibility = View.GONE }
+        stepNum = text("", 30f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        stepCount = text("", 20f, BRASS).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(dp(14), 0, dp(4), 0) }
+        partIcon = PartIcon(); whereIcon = WhereIcon()
+        stepCard.addView(stepNum, LinearLayout.LayoutParams(-2, -2))
+        stepCard.addView(stepCount, LinearLayout.LayoutParams(-2, -2))
+        stepCard.addView(partIcon, LinearLayout.LayoutParams(dp(92), dp(40)))
+        stepCard.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        stepCard.addView(whereIcon, LinearLayout.LayoutParams(dp(76), dp(40)))
+        top.addView(stepCard, LinearLayout.LayoutParams(-1, -2))
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(12), dp(14), dp(64), 0) })
         val help = text("?", 18f, Color.WHITE).apply { background = round(INK, Color.argb(90, 150, 190, 230), 40); setOnClickListener { showHelp() } }
         root.addView(help, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(20), dp(12), 0) })
@@ -147,7 +170,9 @@ class GameActivity : Activity() {
         turnBtn = chip("") { turn() }
         val undoBtn = chip(T("Undo", "Deshacer")) { stage?.doUndo() }
         testBtn = chip(T("Shake test", "Prueba de sacudida"), main = true) { if (!physicsOk) hintText(T("Physics could not start on this phone", "La física no pudo iniciar en este teléfono")) else stage?.startTest() }
-        for (v in listOf(turnBtn, undoBtn, testBtn)) row2.addView(v, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) })
+        // 0.6.1: lift the group built on the side tray (shown when the tray has pieces); while carrying it says "Put back"
+        liftBtn = chip(T("Lift group", "Levantar grupo")) { if (stage?.carrying == true) stage?.putBack() else stage?.lift() }.apply { visibility = View.GONE }
+        for (v in listOf(turnBtn, undoBtn, liftBtn, testBtn)) row2.addView(v, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) })
         bottom.addView(row2)
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(8), 0, dp(8), dp(12)) })
 
@@ -174,6 +199,7 @@ class GameActivity : Activity() {
             ui.postDelayed({ stage?.startTest() }, intent.getLongExtra("testAfterMs", 2500L))
         }
         if (arOn) hint(H_SEARCH)
+        stage?.loadTray(prefs.getString("tray_${mission.id}", null))
         // back into the kit that was open last time
         Kit.byId(prefs.getString("kit", null))?.takeIf { kitOpen(it) && !intent.getBooleanExtra("demo", false) }?.let { enterKit(it) }
     }
@@ -266,6 +292,7 @@ class GameActivity : Activity() {
     }
     private fun turn() {
         val s = stage ?: return
+        if (s.carrying) { s.turnCarry(); return }   // a carried group turns a quarter
         val k = s.tool ?: return
         if (k == Kind.BRACE) return
         if (k == Kind.BRACKET) {
@@ -350,6 +377,22 @@ class GameActivity : Activity() {
         hintText(if (collar) T("Collar: the wheel is fixed on the axle, so they turn together.", "Collarín: la rueda queda fija en el eje, así giran juntos.")
                  else T("Bearing: the axle turns in this hole, however many bolts hold it.", "Cojinete: el eje gira en este agujero, aunque lo sujeten varios pernos."))
     }
+    // ---------------------------------------------------------------- the side tray (0.6.1)
+    /** after every change: keep the mission's tray, and show "Lift group" when there is something on it */
+    fun onTrayState(m: Mission?, save: String, has: Boolean, carrying: Boolean) {
+        if (m != null) prefs.edit().putString("tray_${m.id}", save).apply()
+        runOnUiThread { liftBtn.visibility = if (kit == null && (has || carrying)) View.VISIBLE else View.GONE }
+    }
+    fun onCarry(c: Boolean) = runOnUiThread {
+        liftBtn.text = if (c) T("Put back", "Regresar") else T("Lift group", "Levantar grupo")
+        turnBtn.text = if (c) T("↻ Turn group", "↻ Girar grupo") else turnBtn.text
+        turnBtn.alpha = 1f
+        if (c) hintText(T("Slide over the model: the group follows your finger. Lift your finger to set it down, then bolt it on.", "Desliza sobre el modelo: el grupo sigue tu dedo. Suelta para dejarlo y luego atorníllalo."))
+        else updateTurn()
+    }
+    fun onGroupSet() = runOnUiThread { hintText(T("Group set down. It only rests there: bolt it to the model.", "Grupo colocado. Solo se apoya: atorníllalo al modelo.")) }
+    fun onFirstTrayPiece() = runOnUiThread { if (!prefs.getBoolean("seen_tray", false)) { prefs.edit().putBoolean("seen_tray", true).apply(); hintText(T("That's the side tray: build a group there, then “Lift group” to put it on the model.", "Esa es la bandeja: arma un grupo ahí y luego “Levantar grupo” para ponerlo en el modelo.")) } }
+
     fun onBraced() = runOnUiThread {
         hintText(T("Braced: a triangle can't change shape, so the frame can't fold.", "Con tirante: un triángulo no cambia de forma, así que el marco no se dobla."))
     }
@@ -432,7 +475,7 @@ class GameActivity : Activity() {
                         leaveKit()
                         mission = m; prefs.edit().putString("mission", m.id).apply()
                         sfx.play(Sfx.RATCHET, 1.1f, 0.6f)
-                        stage?.switchMission(m, prefs.getString("build_${m.id}", null))
+                        stage?.switchMission(m, prefs.getString("build_${m.id}", null), prefs.getString("tray_${m.id}", null))
                     }
                 }
             }
@@ -499,7 +542,8 @@ class GameActivity : Activity() {
     private fun leaveKit() {
         if (kit == null) return
         kit = null; prefs.edit().remove("kit").apply()
-        kitPulse?.cancel(); kitPulse = null; toolBtns.forEach { it.second.scaleX = 1f; it.second.scaleY = 1f }
+        kitPulse?.cancel(); kitPulse = null; kitPulsed = null; toolBtns.forEach { it.second.scaleX = 1f; it.second.scaleY = 1f }; testBtn.scaleX = 1f; testBtn.scaleY = 1f
+        stepCard.visibility = View.GONE; missionLine.visibility = View.VISIBLE
     }
     private var kitPulse: android.animation.ValueAnimator? = null
     private var kitPulsed: View? = null
@@ -510,15 +554,23 @@ class GameActivity : Activity() {
             if (kit != k) return@runOnUiThread
             val st = k.steps.getOrNull(step)
             missionTitle.text = T("Kit · ${k.title}", "Kit · ${k.titleEs}") + (if (kitDone(k)) "  ★" else "") + "  ▾"
-            missionLine.text = when {
-                st == null -> T("Built ✓ · press “${testLabel(k.test)}”", "Listo ✓ · presiona “${testLabel(k.test)}”")
-                st.piece != null && st.bolts.isNotEmpty() -> T("Step ${step + 1} of ${k.steps.size} · pick “${labelOf(st.piece?.kind)}”, tap the green ghost", "Paso ${step + 1} de ${k.steps.size} · elige “${labelOf(st.piece?.kind)}”, toca el fantasma verde")
-                st.piece != null -> T("Step ${step + 1} of ${k.steps.size} · pick “${labelOf(st.piece?.kind)}”, tap the green ghost", "Paso ${step + 1} de ${k.steps.size} · elige “${labelOf(st.piece?.kind)}”, toca el fantasma verde")
-                else -> T("Step ${step + 1} of ${k.steps.size} · pick “${labelOf(null)}”, tap the glowing bolt" + (if (st.bolts.size > 1) "s" else ""), "Paso ${step + 1} de ${k.steps.size} · elige “${labelOf(null)}”, toca el perno que brilla")
+            // the step as a picture card, few words: the number, the part and how many, where it goes (tray, model, tray → model)
+            if (st == null) {
+                stepCard.visibility = View.GONE; missionLine.visibility = View.VISIBLE
+                missionLine.text = T("Built ✓ · press “${testLabel(k.test)}”", "Listo ✓ · presiona “${testLabel(k.test)}”")
+            } else {
+                missionLine.visibility = View.GONE; stepCard.visibility = View.VISIBLE
+                val num = android.text.SpannableString("${step + 1} /${k.steps.size}")
+                num.setSpan(android.text.style.RelativeSizeSpan(0.45f), "${step + 1}".length, num.length, 0)
+                num.setSpan(android.text.style.ForegroundColorSpan(Color.argb(150, 255, 255, 255)), "${step + 1}".length, num.length, 0)
+                stepNum.text = num
+                stepCount.text = when { st.attach != null -> "1×"; st.piece != null -> "1×"; else -> "${st.bolts.size}×" }
+                partIcon.show(if (st.attach != null) ICON_GROUP else if (st.piece == null) ICON_BOLT else ICON_PIECE, st.piece?.kind)
+                whereIcon.show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL)
             }
             testBtn.text = testLabel(k.test)
-            // the tool this step needs breathes (stops once it is picked)
-            val want = if (st == null) testBtn else toolBtns.firstOrNull { it.first == (st.piece?.kind) }?.second
+            // the tool this step needs breathes (stops once it is picked); a group to set down needs no tool
+            val want = if (st == null) testBtn else if (st.attach != null) null else toolBtns.firstOrNull { it.first == (st.piece?.kind) }?.second
             if (want !== kitPulsed) {
                 kitPulse?.cancel(); kitPulsed?.let { it.scaleX = 1f; it.scaleY = 1f }
                 kitPulsed = want
@@ -535,7 +587,7 @@ class GameActivity : Activity() {
         val st = k.steps.getOrNull(stage?.kitStep ?: 0)
         hintText(when (code) {
             KH_TOOL -> T("Next: “${labelOf(st?.piece?.kind)}”. Pick it below.", "Sigue: “${labelOf(st?.piece?.kind)}”. Elígelo abajo.")
-            KH_GHOST -> T("Tap the green ghost: that's where it goes.", "Toca el fantasma verde: ahí va.")
+            KH_GHOST -> if (st?.attach != null) T("Tap the green ghost on the model: the group from the tray goes there.", "Toca el fantasma verde en el modelo: el grupo de la bandeja va ahí.") else T("Tap the green ghost: that's where it goes.", "Toca el fantasma verde: ahí va.")
             KH_BOLT -> T("Tap the glowing bolt to fasten it.", "Toca el perno que brilla para fijarlo.")
             else -> T("Model built: press “${testLabel(k.test)}”.", "Modelo listo: presiona “${testLabel(k.test)}”.")
         })
@@ -572,6 +624,7 @@ class GameActivity : Activity() {
         lines += T("Pick a piece, touch the build: a see-through piece follows your finger. Lift to fix it. ↻ turns it.", "Elige una pieza y toca la construcción: una pieza transparente sigue tu dedo. Suelta para fijarla. ↻ la gira.")
         lines += T("Bolt: tap where two pieces meet. One bolt is a pivot (they can turn); a second bolt in another hole locks them. Unbolted pieces just rest.", "Perno: toca donde se juntan dos piezas. Un perno es un pivote (pueden girar); un segundo perno en otro agujero las fija. Sin perno solo se apoyan.")
         lines += T("Shake test: real physics shakes the table. Did it stand?", "Prueba de sacudida: física real sacude la mesa. ¿Se mantuvo?")
+        lines += T("Side tray (left of the base): build a group there, then “Lift group”, slide it over the model, let go, and bolt it on. ↻ turns it.", "Bandeja (a la izquierda de la base): arma un grupo ahí, luego “Levantar grupo”, deslízalo sobre el modelo, suelta y atorníllalo. ↻ lo gira.")
         lines += T("Kits (tap the mission at the top): build a known model step by step. Pick the piece that breathes, tap the green ghost.", "Kits (toca la misión arriba): arma un modelo conocido paso a paso. Elige la pieza que late y toca el fantasma verde.")
         if (unlocked(Mission.DRAWBRIDGE)) lines += T("Bracket: an L for corners; two bolts on each arm lock a right angle. Brace: slide from one frame corner to the opposite one; a square folds, a triangle can't.", "Escuadra: una L para esquinas; dos pernos en cada brazo fijan un ángulo recto. Tirante: desliza de una esquina del marco a la opuesta; un cuadrado se dobla, un triángulo no.")
         if (unlocked(Mission.RAMP)) lines += T("Axle: a rod lying flat. A wheel bolted on its end is fixed by a collar (they turn together); bolted to the frame, it turns in the holes.", "Eje: una varilla acostada. Una rueda atornillada en su punta queda fija con un collarín (giran juntos); atornillado al marco, gira en los agujeros.")
@@ -655,5 +708,82 @@ class GameActivity : Activity() {
         text = s; setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER
         setPadding(dp(34), dp(12), dp(34), dp(12)); background = round(Color.argb(90, 232, 182, 90), BRASS, 40)
         setOnClickListener { sfx.play(Sfx.TICK, 1.2f, 0.4f); go() }
+    }
+
+    // ---------------------------------------------------------------- the step card's pictures (drawn, not photos: our own look)
+    inner class PartIcon : View(this@GameActivity) {
+        private var mode = ICON_PIECE; private var kind: Kind? = null
+        private val pf = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun show(m: Int, k: Kind?) { mode = m; kind = k; invalidate() }
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat(); val u = h / 8f
+            fun col(r: Int, g: Int, b: Int) { pf.color = Color.rgb(r, g, b); pf.style = Paint.Style.FILL }
+            fun hole(x: Float, y: Float) { pf.color = Color.rgb(18, 20, 26); c.drawCircle(x, y, u * 0.45f, pf) }
+            fun beam(x0: Float, y: Float, len: Int, cell: Float) {
+                col(178, 184, 194); c.drawRoundRect(RectF(x0, y - cell / 2f, x0 + len * cell, y + cell / 2f), cell * 0.2f, cell * 0.2f, pf)
+                for (i in 0 until len) hole(x0 + (i + 0.5f) * cell, y)
+            }
+            when {
+                mode == ICON_BOLT -> {
+                    col(232, 182, 90); val r = h * 0.36f; val p = Path()
+                    for (i in 0..5) { val a = Math.PI / 3 * i; val x = w / 2 + r * Math.cos(a).toFloat(); val y = h / 2 + r * Math.sin(a).toFloat(); if (i == 0) p.moveTo(x, y) else p.lineTo(x, y) }
+                    p.close(); c.drawPath(p, pf); pf.color = Color.rgb(120, 90, 40); c.drawCircle(w / 2, h / 2, r * 0.4f, pf)
+                }
+                mode == ICON_GROUP -> {   // a little assembly: two posts and a bar across, with a lift arrow
+                    val cell = h / 6f; beam(w / 2 - 2.5f * cell, h * 0.28f, 5, cell)
+                    col(178, 184, 194); c.drawRect(w / 2 - 2.5f * cell, h * 0.28f, w / 2 - 1.5f * cell, h * 0.9f, pf); c.drawRect(w / 2 + 1.5f * cell, h * 0.28f, w / 2 + 2.5f * cell, h * 0.9f, pf)
+                }
+                kind == Kind.BEAM3 || kind == Kind.BEAM5 || kind == Kind.BEAM9 -> { val n = kind!!.len; val cell = minOf(w / 9.5f, h / 3f); beam((w - n * cell) / 2f, h / 2f, n, cell) }
+                kind == Kind.PLATE -> {
+                    val cell = minOf(w / 5.6f, h / 3.4f); val x0 = (w - 5 * cell) / 2f; val y0 = (h - 3 * cell) / 2f
+                    col(51, 102, 178); c.drawRoundRect(RectF(x0, y0, x0 + 5 * cell, y0 + 3 * cell), cell * 0.2f, cell * 0.2f, pf)
+                    for (i in 0 until 5) for (j in 0 until 3) hole(x0 + (i + 0.5f) * cell, y0 + (j + 0.5f) * cell)
+                }
+                kind == Kind.WHEEL -> { col(60, 62, 68); c.drawCircle(w / 2, h / 2, h * 0.46f, pf); col(178, 184, 194); c.drawCircle(w / 2, h / 2, h * 0.3f, pf); col(232, 182, 90); c.drawCircle(w / 2, h / 2, h * 0.09f, pf) }
+                kind == Kind.BRACKET -> {
+                    val cell = h / 3.4f; val x0 = w / 2 - 1.5f * cell; val y0 = (h - 3 * cell) / 2f
+                    col(158, 168, 158); c.drawRect(x0, y0 + 2 * cell, x0 + 3 * cell, y0 + 3 * cell, pf); c.drawRect(x0, y0, x0 + cell, y0 + 3 * cell, pf)
+                    hole(x0 + 0.5f * cell, y0 + 0.5f * cell); hole(x0 + 0.5f * cell, y0 + 2.5f * cell); hole(x0 + 2.5f * cell, y0 + 2.5f * cell)
+                }
+                kind == Kind.BRACE -> {
+                    pf.color = Color.rgb(143, 150, 163); pf.style = Paint.Style.STROKE; pf.strokeWidth = h * 0.18f; pf.strokeCap = Paint.Cap.ROUND
+                    c.drawLine(w * 0.25f, h * 0.82f, w * 0.75f, h * 0.18f, pf); pf.style = Paint.Style.FILL
+                    hole(w * 0.25f, h * 0.82f); hole(w * 0.75f, h * 0.18f)
+                }
+                kind == Kind.AXLE -> {
+                    col(209, 214, 224); c.drawRect(w * 0.1f, h / 2 - u * 0.6f, w * 0.9f, h / 2 + u * 0.6f, pf)
+                    col(178, 184, 194); c.drawRect(w * 0.1f, h / 2 - u * 1.6f, w * 0.17f, h / 2 + u * 1.6f, pf); c.drawRect(w * 0.83f, h / 2 - u * 1.6f, w * 0.9f, h / 2 + u * 1.6f, pf)
+                }
+            }
+        }
+    }
+
+    /** where the step happens: the side tray, the model, or the tray's group onto the model */
+    inner class WhereIcon : View(this@GameActivity) {
+        private var where = WHERE_MODEL
+        private val pf = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun show(w: Int) { where = w; invalidate() }
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            fun tray(x0: Float, x1: Float, lit: Boolean) {
+                pf.style = Paint.Style.FILL; pf.color = if (lit) Color.rgb(140, 120, 90) else Color.argb(90, 140, 120, 90)
+                c.drawRoundRect(RectF(x0, h * 0.68f, x1, h * 0.86f), h * 0.05f, h * 0.05f, pf)
+            }
+            fun model(x0: Float, x1: Float, lit: Boolean) {
+                pf.style = Paint.Style.FILL; pf.color = if (lit) Color.rgb(150, 190, 230) else Color.argb(90, 150, 190, 230)
+                c.drawRoundRect(RectF(x0, h * 0.68f, x1, h * 0.86f), h * 0.05f, h * 0.05f, pf)
+                val mx = (x0 + x1) / 2; c.drawRect(mx - h * 0.08f, h * 0.2f, mx + h * 0.08f, h * 0.68f, pf); c.drawRect(mx - h * 0.25f, h * 0.2f, mx + h * 0.25f, h * 0.3f, pf)
+            }
+            when (where) {
+                WHERE_TRAY -> { tray(w * 0.08f, w * 0.45f, true); model(w * 0.55f, w * 0.92f, false) }
+                WHERE_MODEL -> { tray(w * 0.08f, w * 0.45f, false); model(w * 0.55f, w * 0.92f, true) }
+                else -> {
+                    tray(w * 0.04f, w * 0.34f, true); model(w * 0.62f, w * 0.96f, true)
+                    pf.color = BRASS; pf.style = Paint.Style.STROKE; pf.strokeWidth = h * 0.08f; pf.strokeCap = Paint.Cap.ROUND
+                    c.drawLine(w * 0.38f, h * 0.45f, w * 0.56f, h * 0.45f, pf)
+                    c.drawLine(w * 0.5f, h * 0.33f, w * 0.57f, h * 0.45f, pf); c.drawLine(w * 0.5f, h * 0.57f, w * 0.57f, h * 0.45f, pf)
+                }
+            }
+        }
     }
 }

@@ -19,9 +19,10 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     BRACKET("Bracket", 3, 3, 0.6f),  // an angle bracket: an L of two 3-hole arms standing upright; [Piece.axis] is the flat arm's line
     BRACE("Brace", 5, 1, 0.45f),     // a diagonal strip from one frame corner to another, bolted only at its two ends
     AXLE("Axle", 7, 1, 0.35f),       // a round rod lying flat (along x or z); wheels on its ends are fixed by collars, it turns in a frame's holes
-    BASE("Base", Build.N, Build.N, 0.6f);
+    BASE("Base", Build.N, Build.N, 0.6f),
+    TRAY("Tray", Build.TRAY_N, Build.TRAY_N, 0.6f);   // 0.6.1: the side tray, where a group is built before it joins the model
 
-    val flatOnly get() = this == PLATE || this == BASE
+    val flatOnly get() = this == PLATE || this == BASE || this == TRAY
 }
 
 /**
@@ -118,9 +119,54 @@ class Joints(val groups: List<List<Piece>>, val hinges: List<Hinge>)
 
 class Hit(val x: Int, val y: Int, val z: Int, val nx: Int, val ny: Int, val nz: Int, val piece: Int, val t: Float)
 
-class Build {
+/**
+ * A group lifted off the side tray (founder Nov 30: "assemble pieces by groups first, for later join those groups";
+ * muse: Lego sub-assemblies). Its pieces and the bolts between them, in the tray's cells.
+ */
+class Group(val pieces: List<Piece>, val bolts: List<Bolt>) {
+    val isEmpty get() = pieces.isEmpty()
+    /** min x, y, z and max x, y, z (inclusive) of its cells */
+    fun bounds(): IntArray {
+        val b = intArrayOf(999, 999, 999, -999, -999, -999)
+        for (p in pieces) for (c in p.cells()) for (i in 0..2) { b[i] = minOf(b[i], c[i]); b[3 + i] = maxOf(b[3 + i], c[i]) }
+        return b
+    }
+    /** the same group shifted by (dx, dy, dz) cells (ids kept) */
+    fun moved(dx: Int, dy: Int, dz: Int) = Group(
+        pieces.map { Piece(it.id, it.kind, it.x + dx, it.y + dy, it.z + dz, it.axis, it.flip, it.end?.let { e -> intArrayOf(e[0] + dx, e[1] + dy, e[2] + dz) }) },
+        bolts.map { Bolt(it.a, it.b, it.ax + dx, it.ay + dy, it.az + dz, it.bx + dx, it.by + dy, it.bz + dz) })
+
+    /** a quarter turn about the vertical, in place (its box keeps its lowest corner) */
+    fun turned(): Group {
+        val bb = bounds()
+        // (x, z) -> (-z, x), then shifted back so the box starts where it did
+        val sx = bb[0] + bb[5]; val sz = bb[2] - bb[0]
+        fun r(x: Int, z: Int) = intArrayOf(sx - z, x + sz)
+        fun rc(c: IntArray) = r(c[0], c[2]).let { intArrayOf(it[0], c[1], it[1]) }
+        val ps = pieces.map { p ->
+            if (p.end != null) {
+                val a = rc(intArrayOf(p.x, p.y, p.z)); val e = rc(p.end)
+                Piece(p.id, p.kind, a[0], a[1], a[2], swap(p.axis), 0, e)
+            } else {
+                val want = p.cells().map { rc(it) }.map { Triple(it[0], it[1], it[2]) }.toSet()
+                val lo = intArrayOf(want.minOf { it.first }, want.minOf { it.second }, want.minOf { it.third })
+                // the same kind, turned: find the axis (and bracket shape) whose cells match
+                val cand = Axis.entries.flatMap { ax -> (0..3).map { f -> Piece(p.id, p.kind, lo[0], lo[1], lo[2], ax, if (p.kind == Kind.BRACKET) f else 0) } }
+                cand.firstOrNull { c -> c.cells().map { Triple(it[0], it[1], it[2]) }.toSet() == want } ?: p
+            }
+        }
+        val bs = bolts.map { b -> val a = rc(intArrayOf(b.ax, b.ay, b.az)); val c = rc(intArrayOf(b.bx, b.by, b.bz)); Bolt(b.a, b.b, a[0], a[1], a[2], c[0], c[1], c[2]) }
+        return Group(ps, bs)
+    }
+    private fun swap(a: Axis) = when (a) { Axis.X -> Axis.Z; Axis.Z -> Axis.X; Axis.Y -> Axis.Y }
+}
+
+class Build(val baseKind: Kind = Kind.BASE) {
+    /** the mat's width in holes: the base (12) or the side tray (10) */
+    val n = baseKind.len
     companion object {
         const val N = 12          // the base is 12 x 12 holes (about 19 cm square)
+        const val TRAY_N = 10     // the side tray: 10 x 10 holes, room for a long beam
         const val H = 28          // tallest allowed build, in holes
         const val HOLE_M = 0.016f // one hole step in metres
         const val BASE_ID = 0
@@ -136,13 +182,13 @@ class Build {
 
     fun reset() {
         pieces.clear(); bolts.clear(); occ.clear(); nextId = 1
-        add(Piece(BASE_ID, Kind.BASE, 0, 0, 0, Axis.X))
+        add(Piece(BASE_ID, baseKind, 0, 0, 0, Axis.X))
     }
 
     private fun key(x: Int, y: Int, z: Int) = (x + 64) or ((y + 64) shl 8) or ((z + 64) shl 16)
     fun at(x: Int, y: Int, z: Int): Int? = occ[key(x, y, z)]
     fun piece(id: Int) = pieces.firstOrNull { it.id == id }
-    private fun inBounds(x: Int, y: Int, z: Int) = x in 0 until N && z in 0 until N && y in 0 until H
+    private fun inBounds(x: Int, y: Int, z: Int) = x in 0 until n && z in 0 until n && y in 0 until H
 
     private fun add(p: Piece) { pieces.add(p); for (c in p.cells()) occ[key(c[0], c[1], c[2])] = p.id }
 
@@ -192,6 +238,40 @@ class Build {
         val p = Piece(nextId, t.kind, t.x, t.y, t.z, t.axis, t.flip, t.end?.copyOf())
         if (!fits(p)) return null
         nextId++; add(p); return p
+    }
+
+    // ------------------------------------------------------------ groups (0.6.1): build on the tray, join to the model
+    /** everything on this mat but the mat itself, and the bolts among those pieces (bolts into the mat stay behind) */
+    fun group(): Group = Group(pieces.filter { it.id != BASE_ID }, bolts.filter { it.a != BASE_ID && it.b != BASE_ID })
+    /** take every piece off the mat */
+    fun clearPieces() = reset()
+
+    /** does [g] moved by (dx, dy, dz) fit here, resting on something already here? */
+    fun groupFits(g: Group, dx: Int, dy: Int, dz: Int): Boolean {
+        val m = g.moved(dx, dy, dz)
+        if (!m.pieces.all { fits(it) }) return false
+        val mine = HashSet<Long>(); for (p in m.pieces) for (c in p.cells()) mine.add(ck(c[0], c[1], c[2]))
+        return m.pieces.any { p -> p.cells().any { c -> DIRS.any { d -> val o = at(c[0] + d[0], c[1] + d[1], c[2] + d[2]); o != null && ck(c[0] + d[0], c[1] + d[1], c[2] + d[2]) !in mine } } }
+    }
+    private fun ck(x: Int, y: Int, z: Int) = ((x + 64).toLong() shl 16) or ((y + 64).toLong() shl 8) or (z + 64).toLong()
+
+    /** where to put [g] so it covers the cell (ax, ay, az): one of its bottom cells lands there first, nearest its middle first */
+    fun groupProposal(g: Group, ax: Int, ay: Int, az: Int): IntArray? {
+        if (g.isEmpty) return null
+        val bb = g.bounds(); val mx = (bb[0] + bb[3]) / 2f; val mz = (bb[2] + bb[5]) / 2f
+        val cells = g.pieces.flatMap { it.cells() }.sortedBy { c -> (c[1] - bb[1]) * 100f + kotlin.math.abs(c[0] - mx) + kotlin.math.abs(c[2] - mz) }
+        for (c in cells) { val dx = ax - c[0]; val dy = ay - c[1]; val dz = az - c[2]; if (groupFits(g, dx, dy, dz)) return intArrayOf(dx, dy, dz) }
+        return null
+    }
+
+    /** put [g] in, moved by (dx, dy, dz), under new ids; returns old id -> new id (null when it does not fit) */
+    fun placeGroup(g: Group, dx: Int, dy: Int, dz: Int): Map<Int, Int>? {
+        val m = g.moved(dx, dy, dz)
+        if (!m.pieces.all { fits(it) }) return null
+        val ids = LinkedHashMap<Int, Int>()
+        for (p in m.pieces) { val q = placePiece(p) ?: return null; ids[p.id] = q.id }
+        for (b in m.bolts) { val a = ids[b.a] ?: continue; val c = ids[b.b] ?: continue; bolts.add(Bolt(a, c, b.ax, b.ay, b.az, b.bx, b.by, b.bz)) }
+        return ids
     }
 
     // ------------------------------------------------------------ the diagonal brace
@@ -394,7 +474,7 @@ class Build {
         // clip to the building box first
         var t0 = 0f; var t1 = 1e6f
         val o = floatArrayOf(ox, oy, oz); val d = floatArrayOf(dx, dy, dz)
-        val hi = floatArrayOf(N.toFloat(), H.toFloat(), N.toFloat())
+        val hi = floatArrayOf(n.toFloat(), H.toFloat(), n.toFloat())
         var enterAxis = -1
         for (k in 0..2) {
             if (abs(d[k]) < 1e-9f) { if (o[k] < 0f || o[k] > hi[k]) return null; continue }
