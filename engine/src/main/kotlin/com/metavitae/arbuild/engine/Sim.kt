@@ -35,8 +35,11 @@ import kotlin.math.sqrt
  * The lift test (drawbridge): a winch turns the deck's one hinge bolt (a front-back pivot) to raise it,
  * lets go at [LIFT_LET_GO_DEG], and the deck must swing back down and rest level on the far bank.
  * No hinge, or a joint locked with two bolts, and it cannot open: physics decides, not a rule.
+ *
+ * The ramp test (0.6.0): the table tilts [RAMP_DEG] (its left side lifts) and the build must roll down by itself,
+ * past the finish line, without tipping. Metal sliding on metal holds at that slope; wheels roll.
  */
-enum class TestKind { SHAKE, PUSH, LIFT }
+enum class TestKind { SHAKE, PUSH, LIFT, RAMP }
 
 class Sim(private val build: Build, private val load: Load? = null, val kind: TestKind = TestKind.SHAKE) {
     companion object {
@@ -58,6 +61,10 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         const val OPEN_DEG = 60f        // the drawbridge must open at least this far
         const val LEVEL_DEG = 6f        // ...and close back to within this of level
         const val BRACE_HALF_W = 0.3f; const val BRACE_HALF_T = 0.12f
+        const val AXLE_R = 0.25f
+        const val RAMP_DEG = 8f         // the ramp: how far the table tilts
+        const val RAMP_RISE_S = 0.6f    // ...reached over this long
+        const val RAMP_S = 4f           // the longest the ramp test runs
     }
 
     private class Body(val rb: PhysicsRigidBody, val members: List<Piece>, val offsets: List<FloatArray>, val c: FloatArray)
@@ -67,7 +74,11 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
     private val bodyOf = HashMap<Int, Pair<Body, Int>>()
     private val startCentre = HashMap<Int, FloatArray>()
     var t = 0f; private set
-    val done get() = t >= when (kind) { TestKind.PUSH -> PUSH_S; TestKind.LIFT -> LIFT_S; else -> SHAKE_S + SETTLE_S }
+    val done get() = t >= when (kind) { TestKind.PUSH -> PUSH_S; TestKind.LIFT -> LIFT_S; TestKind.RAMP -> RAMP_S; else -> SHAKE_S + SETTLE_S } || crossed
+    /** ramp test: everything free is past the finish line (the test ends there, before the cart runs off the table) */
+    private var crossed = false
+    /** how far the table is tilted now, in degrees (ramp test) */
+    val tiltDeg get() = if (kind == TestKind.RAMP) RAMP_DEG * minOf(1f, t / RAMP_RISE_S) else 0f
     val shaking get() = kind == TestKind.SHAKE && t < SHAKE_S
     /** a loud contact this step (for clank sounds): speed in holes per second, or 0 */
     var lastImpact = 0f; private set
@@ -108,6 +119,10 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
                 when (p.kind) {
                     Kind.WHEEL -> {   // round, so it rolls
                         val cyl = CylinderCollisionShape(1.5f - GAP, 1f - 2 * GAP, p.axis.ordinal); cyl.margin = 0.01f
+                        shape.addChildShape(cyl, pc[0] - c[0], pc[1] - c[1], pc[2] - c[2])
+                    }
+                    Kind.AXLE -> {    // a round rod along its own line
+                        val cyl = CylinderCollisionShape(AXLE_R, p.kind.len - 2 * GAP, p.axis.ordinal); cyl.margin = 0.01f
                         shape.addChildShape(cyl, pc[0] - c[0], pc[1] - c[1], pc[2] - c[2])
                     }
                     Kind.BRACE -> {   // a thin strip along the slant, flat against the frame
@@ -172,9 +187,12 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             if (b.members.any { it.id == Build.BASE_ID }) continue
             b.rb.setLinearVelocity(Vector3f(PUSH_V, 0f, 0f))
             b.rb.setDamping(ROLL_DRAG, ROLL_DRAG)
-            val w = b.members.singleOrNull()?.takeIf { it.kind == Kind.WHEEL }
-            if (w != null && w.axis == Axis.Z) b.rb.setAngularVelocity(Vector3f(0f, 0f, -PUSH_V / 1.5f))
+            // a lone wheel, or a wheelset (wheels fixed on an axle), rolling left-right
+            val rolls = b.members.any { it.kind == Kind.WHEEL } && b.members.all { (it.kind == Kind.WHEEL || it.kind == Kind.AXLE) && it.axis == Axis.Z }
+            if (rolls) b.rb.setAngularVelocity(Vector3f(0f, 0f, -PUSH_V / 1.5f))
         }
+        // the ramp: free bodies coast with the same bearing drag as the push
+        if (kind == TestKind.RAMP) for (b in bodies) if (b.members.none { it.id == Build.BASE_ID }) b.rb.setDamping(ROLL_DRAG, ROLL_DRAG)
         // the bridge's iron block
         if (load != null) {
             val half = Vector3f(load.sx / 2f - GAP, load.sy / 2f - GAP, load.sz / 2f - GAP)
@@ -215,11 +233,17 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             val h = minOf(STEP, left)
             val k = if (shaking) SHAKE_G * G * sin(PI.toFloat() * t / SHAKE_S) else 0f   // swells and fades
             val w = 2f * PI.toFloat() * 1.6f
-            space.setGravity(Vector3f(k * sin(w * t), -G, 0.6f * k * cos(w * 0.73f * t)))
+            if (kind == TestKind.RAMP) {
+                // tilting the table = gravity leaning towards +x in the table's own frame
+                val th = Math.toRadians(tiltDeg.toDouble()).toFloat()
+                space.setGravity(Vector3f(G * sin(th), -G * cos(th), 0f))
+            } else space.setGravity(Vector3f(k * sin(w * t), -G, 0.6f * k * cos(w * 0.73f * t)))
             if (kind == TestKind.LIFT) winchStep()
             space.update(h, 0)
             t += h; left -= h
         }
+        // checked once per frame, not every physics step
+        if (kind == TestKind.RAMP && t > RAMP_RISE_S && build.pieces.filter { it.id != Build.BASE_ID }.let { f -> f.isNotEmpty() && f.all { centreNow(it.id)[0] > Cart.FINISH_X + 0.5f } }) crossed = true
         for ((i, b) in bodies.withIndex()) {
             val dv = before[i] - b.rb.getLinearVelocity(null).length()
             if (dv > lastImpact) lastImpact = dv
@@ -289,8 +313,8 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
 
     fun verdict(finishX: Float = Cart.FINISH_X): Verdict {
         val moving = build.pieces.filter { it.id != Build.BASE_ID }
-        if (kind == TestKind.PUSH) {
-            val tipped = moving.filter { it.kind != Kind.WHEEL && lean(it.id) > TIP_DEG }.map { it.id }
+        if (kind == TestKind.PUSH || kind == TestKind.RAMP) {
+            val tipped = moving.filter { it.kind != Kind.WHEEL && it.kind != Kind.AXLE && lean(it.id) > TIP_DEG }.map { it.id }   // wheels and axles spin: not a tip
             val behind = moving.filter { centreNow(it.id)[0] < finishX }.map { it.id }
             return Verdict(tipped, null, behind)
         }

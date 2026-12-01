@@ -3,6 +3,7 @@ package com.metavitae.arbuild.engine
 /**
  * The mission ladder (founder, round 2): stationary, movable, tension, motorized, robotics.
  * Version 0.5.0: two still missions (tower, bridge) and two moving ones (rolling cart, drawbridge).
+ * Version 0.6.0: Mission 5, Ramp run (a cart on axle rods rolls down a tilted table).
  * Each unlocks when the one before it is passed.
  */
 enum class Rung { STATIONARY, MOVABLE, TENSION, MOTORIZED, ROBOTICS }
@@ -28,6 +29,13 @@ class Mission(
                 if (es) "desatornilla el carrito de la base, para que pueda moverse" else "unbolt the cart from the base, so it is free to move"
             else -> null
         }
+        "ramp" -> when {
+            b.pieces.size < 2 -> if (es) "construye un carrito sobre ejes" else "build a cart on axles"
+            b.bolts.any { it.a == Build.BASE_ID || it.b == Build.BASE_ID } ->
+                if (es) "desatornilla el carrito de la base, para que pueda rodar" else "unbolt the cart from the base, so it is free to roll"
+            Ramp.wheelsets(b) == 0 -> if (es) "un eje con una rueda atornillada en cada punta" else "an axle rod with a wheel bolted on each end"
+            else -> null
+        }
         "drawbridge" -> when {
             Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
             Bridge.road(b) == null -> if (es) "un tablero plano sobre el río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
@@ -47,7 +55,7 @@ class Mission(
     /** the weight this mission puts on the build during the test, if any */
     fun load(b: Build): Load? = if (id == "bridge") Bridge.load(b) else null
     /** which test this mission runs */
-    val test get() = if (id == "drawbridge") TestKind.LIFT else if (rung == Rung.MOVABLE) TestKind.PUSH else TestKind.SHAKE
+    val test get() = when { id == "drawbridge" -> TestKind.LIFT; id == "ramp" -> TestKind.RAMP; rung == Rung.MOVABLE -> TestKind.PUSH; else -> TestKind.SHAKE }
 
     companion object {
         const val LOOKOUT_DECK = 12
@@ -79,7 +87,14 @@ class Mission(
             "A hinge is a joint you want to move: one bolt, with its line across the way the deck swings. Lock it with two bolts and it can't open; forget the far bank and it won't land level. Gravity brings it home.",
             "Una bisagra es una unión que debe moverse: un perno, atravesado al sentido en que gira el tablero. Con dos pernos no abre; sin la otra orilla no baja nivelado. La gravedad lo trae de vuelta.",
         )
-        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE)
+        val RAMP = Mission(
+            "ramp", 5, Rung.MOVABLE, "Ramp run", "Bajada en rampa",
+            "Build a cart on axle rods: each axle carries a wheel bolted on each end. The test tilts the table like a ramp: the cart must roll down by itself, past the yellow line, without tipping.",
+            "Construye un carrito sobre ejes: cada eje lleva una rueda atornillada en cada punta. La prueba inclina la mesa como una rampa: el carrito debe bajar rodando solo, pasar la línea amarilla y no volcarse.",
+            "An axle is a rod through the frame's holes: it turns in them however many bolts hold it. Collars fix the wheels to the axle, so both wheels turn together and stay lined up. On a slope, gravity pulls downhill: wheels turn that pull into rolling.",
+            "Un eje es una varilla que pasa por los agujeros del marco: gira en ellos aunque la sujeten varios pernos. Los collarines fijan las ruedas al eje, así que ambas giran juntas y alineadas. En una pendiente la gravedad tira hacia abajo: las ruedas convierten ese tirón en rodar.",
+        )
+        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE, RAMP)
         fun byId(id: String?) = ALL.firstOrNull { it.id == id } ?: LOOKOUT
     }
 }
@@ -140,6 +155,13 @@ object Drawbridge {
     }
 }
 
+/** the ramp run: wheelsets are axles with a wheel fixed (collar) on each end */
+object Ramp {
+    fun wheelsets(b: Build): Int = b.pieces.count { ax ->
+        ax.kind == Kind.AXLE && b.bolts.count { bo -> (bo.a == ax.id || bo.b == ax.id) && b.collar(bo) } >= 2
+    }
+}
+
 /** the rolling cart: the finish line is painted on the table, a little past the base's right edge */
 object Cart {
     const val FINISH_X = Build.N + 3f
@@ -180,6 +202,32 @@ object Demo {
             b.bolts.add(Bolt(p.id, o, c[0], c[1], c[2], c[0], c[1] + 1, c[2]))
         }
         b.bolts.removeAll { it.a == Build.BASE_ID || it.b == Build.BASE_ID }
+    }
+
+    /**
+     * A cart on two axle rods (front-back), a wheel on each end of each axle, two beams across the axles
+     * (bolted on: bearings), and a plate on top locked to the beams. [wheels] false: the same frame on the base, no wheels or axles.
+     */
+    fun axleCart(b: Build, wheels: Boolean = true) {
+        b.reset()
+        fun bolt(p: Piece, q: Piece, a: IntArray, c: IntArray) = b.bolts.add(Bolt(p.id, q.id, a[0], a[1], a[2], c[0], c[1], c[2]))
+        if (wheels) {
+            for (x in intArrayOf(2, 7)) {
+                val w1 = b.placeExact(Kind.WHEEL, Axis.Z, x - 1, 1, 1)!!
+                val ax = b.placeExact(Kind.AXLE, Axis.Z, x, 2, 2)!!
+                val w2 = b.placeExact(Kind.WHEEL, Axis.Z, x - 1, 1, 9)!!
+                bolt(w1, ax, intArrayOf(x, 2, 1), intArrayOf(x, 2, 2)); bolt(w2, ax, intArrayOf(x, 2, 9), intArrayOf(x, 2, 8))
+            }
+            val f1 = b.placeExact(Kind.BEAM9, Axis.X, 1, 3, 3)!!; val f2 = b.placeExact(Kind.BEAM9, Axis.X, 1, 3, 5)!!
+            val a1 = b.piece(b.at(2, 2, 3)!!)!!; val a2 = b.piece(b.at(7, 2, 3)!!)!!
+            for (f in listOf(f1, f2)) for (ax in listOf(a1, a2)) bolt(f, ax, intArrayOf(ax.x, 3, f.z), intArrayOf(ax.x, 2, f.z))
+            val deck = b.placeExact(Kind.PLATE, Axis.X, 3, 4, 3)!!
+            for (f in listOf(f1, f2)) { bolt(deck, f, intArrayOf(3, 4, f.z), intArrayOf(3, 3, f.z)); bolt(deck, f, intArrayOf(7, 4, f.z), intArrayOf(7, 3, f.z)) }
+        } else {
+            val f1 = b.placeExact(Kind.BEAM9, Axis.X, 1, 1, 3)!!; val f2 = b.placeExact(Kind.BEAM9, Axis.X, 1, 1, 5)!!
+            val deck = b.placeExact(Kind.PLATE, Axis.X, 3, 2, 3)!!
+            for (f in listOf(f1, f2)) { bolt(deck, f, intArrayOf(3, 2, f.z), intArrayOf(3, 1, f.z)); bolt(deck, f, intArrayOf(7, 2, f.z), intArrayOf(7, 1, f.z)) }
+        }
     }
 
     /**

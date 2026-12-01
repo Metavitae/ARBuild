@@ -18,6 +18,7 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     WHEEL("Wheel", 3, 3, 0.45f),     // a rubber-tyred wheel, 3 holes across, 1 thick; [Piece.axis] is its axle line
     BRACKET("Bracket", 3, 3, 0.6f),  // an angle bracket: an L of two 3-hole arms standing upright; [Piece.axis] is the flat arm's line
     BRACE("Brace", 5, 1, 0.45f),     // a diagonal strip from one frame corner to another, bolted only at its two ends
+    AXLE("Axle", 7, 1, 0.35f),       // a round rod lying flat (along x or z); wheels on its ends are fixed by collars, it turns in a frame's holes
     BASE("Base", Build.N, Build.N, 0.6f);
 
     val flatOnly get() = this == PLATE || this == BASE
@@ -186,6 +187,13 @@ class Build {
         nextId++; add(p); return p
     }
 
+    /** put in a ready-made piece (a kit step) under the next id; false when it does not fit */
+    fun placePiece(t: Piece): Piece? {
+        val p = Piece(nextId, t.kind, t.x, t.y, t.z, t.axis, t.flip, t.end?.copyOf())
+        if (!fits(p)) return null
+        nextId++; add(p); return p
+    }
+
     // ------------------------------------------------------------ the diagonal brace
     /**
      * A brace from the corner the finger went down on ([a]) to the one it lifted on ([b]).
@@ -309,9 +317,13 @@ class Build {
         for (p in pieces) parent[p.id] = p.id
         fun find(i: Int): Int { var r = i; while (parent[r] != r) r = parent[r]!!; return r }
         fun union(a: Int, b: Int) { val ra = find(a); val rb = find(b); if (ra != rb) parent[ra] = rb }
+        // 0.6.0, axles: a wheel's hub bolt into the end of an axle on the same line has a collar, so the wheel turns WITH the
+        // axle (one solid wheelset); an axle bolted to anything else turns in that piece's holes, about its own line (a bearing)
+        for (bo in bolts) if (collar(bo)) union(bo.a, bo.b)
+        val plain = bolts.filter { !bearing(it) }
         fun between(): HashMap<Pair<Int, Int>, MutableList<Bolt>> {
             val m = LinkedHashMap<Pair<Int, Int>, MutableList<Bolt>>()
-            for (bo in bolts) {
+            for (bo in plain) {
                 val ra = find(bo.a); val rb = find(bo.b)
                 if (ra != rb) m.getOrPut(minOf(ra, rb) to maxOf(ra, rb)) { ArrayList() }.add(bo)
             }
@@ -328,8 +340,30 @@ class Build {
         val hinges = between().map { (k, l) ->
             val b = l[0]
             Hinge(index[k.first]!!, index[k.second]!!, b.px, b.py, b.pz, b.axis, b)
+        }.toMutableList()
+        // bearings: one pivot per axle group and frame group, on the axle's own line through the middle of its cell
+        val seen = HashSet<Pair<Int, Int>>()
+        for (bo in bolts.filter { bearing(it) }) {
+            val ra = find(bo.a); val rb = find(bo.b); if (ra == rb) continue
+            if (!seen.add(minOf(ra, rb) to maxOf(ra, rb))) continue
+            val axleA = piece(bo.a)!!.kind == Kind.AXLE
+            val ax = piece(if (axleA) bo.a else bo.b)!!
+            val c = if (axleA) intArrayOf(bo.ax, bo.ay, bo.az) else intArrayOf(bo.bx, bo.by, bo.bz)
+            hinges.add(Hinge(index[ra]!!, index[rb]!!, c[0] + 0.5f, c[1] + 0.5f, c[2] + 0.5f, ax.axis.ordinal, bo))
         }
         return Joints(groups, hinges)
+    }
+
+    /** a wheel hub-bolted onto an axle lying along the wheel's own axle line: the collar fixes it to the axle */
+    fun collar(bo: Bolt): Boolean {
+        val pa = piece(bo.a) ?: return false; val pb = piece(bo.b) ?: return false
+        return pa.axis == pb.axis && ((pa.kind == Kind.WHEEL && pb.kind == Kind.AXLE) || (pa.kind == Kind.AXLE && pb.kind == Kind.WHEEL))
+    }
+    /** an axle bolted to a frame piece (not a wheel): it turns in the holes, however many bolts */
+    fun bearing(bo: Bolt): Boolean {
+        val pa = piece(bo.a) ?: return false; val pb = piece(bo.b) ?: return false
+        if (pa.kind == Kind.WHEEL || pb.kind == Kind.WHEEL) return false
+        return (pa.kind == Kind.AXLE) != (pb.kind == Kind.AXLE)
     }
 
     /** bolts that all sit on one straight line along their own direction act as one pivot */

@@ -20,6 +20,7 @@ import com.metavitae.arbuild.engine.Bridge
 import com.metavitae.arbuild.engine.Build
 import com.metavitae.arbuild.engine.Cart
 import com.metavitae.arbuild.engine.Hit
+import com.metavitae.arbuild.engine.Kit
 import com.metavitae.arbuild.engine.Kind
 import com.metavitae.arbuild.engine.Load
 import com.metavitae.arbuild.engine.Mission
@@ -75,6 +76,12 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     /** the bracket's shape: ⌞ ⌟ ⌜ ⌝ (see [Piece.flip]) */
     @Volatile var flip: Int = 0
     @Volatile var mission: Mission = Mission.LOOKOUT
+    /** a kit being built step by step (null = the mission's own free build) */
+    @Volatile var kit: Kit? = null; private set
+    @Volatile var kitStep = 0; private set
+    private var kitGhost: FloatBuffer? = null; private var kitBolts: FloatBuffer? = null
+    /** the test this build runs: the kit's, or the mission's */
+    private val testKind get() = kit?.test ?: mission.test
 
     // ---------------------------------------------------------------- undo
     private sealed class Act { class Placed(val id: Int) : Act(); class Bolted(val b: Bolt) : Act() }
@@ -185,6 +192,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val u = Build.HOLE_M
         Matrix.scaleM(buildM, 0, u, u, u)
         Matrix.translateM(buildM, 0, -Build.N / 2f + shakeX, 0f, -Build.N / 2f + shakeZ)
+        // the ramp test: the base tilts about its right edge (its left side lifts), as the physics' gravity leans
+        val tilt = sim?.tiltDeg ?: 0f
+        if (tilt > 0f) { Matrix.translateM(buildM, 0, Build.N.toFloat(), 0f, 0f); Matrix.rotateM(buildM, 0, -tilt, 0f, 0f, 1f); Matrix.translateM(buildM, 0, -Build.N.toFloat(), 0f, 0f) }
     }
 
     // ---------------------------------------------------------------- building
@@ -194,6 +204,15 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val kind = t[0].toInt(); val x = t[1]; val y = t[2]
             if (kind == 3) { clearPreview(); braceA = null; downOnBuild = false; continue }   // a pinch began: drop what the finger was doing
             if (phase != Phase.BUILD || sim != null) { if (kind == 2) tapAt = floatArrayOf(x, y); if (!arOn) orbit(kind, x, y); continue }
+            if (kit != null) {
+                // a kit: no free placing; the next step's ghost is fixed, a tap near it with the right tool puts it in
+                when (kind) {
+                    0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false; downOnBuild = pick(x, y) != null }
+                    1 -> { if (hypot(x - downX, y - downY) > 12f * a.density) moved = true; if (!arOn && moved) orbit(1, x, y); lastX = x; lastY = y }
+                    2 -> { if (!moved || hypot(x - downX, y - downY) < 30f * a.density) kitTap(x, y); downOnBuild = false }
+                }
+                continue
+            }
             when (kind) {
                 0 -> {
                     downX = x; downY = y; lastX = x; lastY = y; moved = false
@@ -242,7 +261,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             if (!same) { ghost = p; ghostMesh = pieceMesh(p); a.sound(Sfx.TICK, 1.6f, 0.08f) }
             return
         }
-        val ax = if ((k.flatOnly || k == Kind.WHEEL || k == Kind.BRACKET) && axis == Axis.Y) (if (k == Kind.WHEEL) Axis.Z else Axis.X) else axis
+        val ax = if ((k.flatOnly || k == Kind.WHEEL || k == Kind.BRACKET || k == Kind.AXLE) && axis == Axis.Y) (if (k == Kind.WHEEL || k == Kind.AXLE) Axis.Z else Axis.X) else axis
         val p = build.proposal(k, ax, hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz, if (k == Kind.BRACKET) flip else 0)
         if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
         val same = ghost?.let { it.x == p.x && it.y == p.y && it.z == p.z && it.axis == p.axis && it.kind == p.kind && it.flip == p.flip } ?: false
@@ -276,26 +295,34 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         undo.add(Act.Bolted(b)); rebuildBolts()
         a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25)
         val locked = build.locked(b.a, b.b)
-        a.diary("bolted #${b.a} to #${b.b} · ${build.bolts.size} bolts · " + if (locked) "locked solid" else "pivot (one bolt)")
+        val how = when { build.collar(b) -> "collar (wheel fixed on the axle)"; build.bearing(b) -> "bearing (the axle turns in the hole)"; locked -> "locked solid"; else -> "pivot (one bolt)" }
+        a.diary("bolted #${b.a} to #${b.b} · ${build.bolts.size} bolts · $how")
         changed()
-        a.onBolted(locked)
+        when { build.collar(b) -> a.onAxleBolt(true); build.bearing(b) -> a.onAxleBolt(false); else -> a.onBolted(locked) }
         a.guide(GameActivity.G_BOLTED)
     }
 
     fun doUndo() = post {
         if (phase != Phase.BUILD || sim != null) return@post
+        val k = kit
+        if (k != null) { if (kitStep > 0) { kitStep--; k.apply(build, kitStep); rebuildAll(); a.sound(Sfx.TICK, 0.9f, 0.5f); changed() }; return@post }
         when (val u = undo.removeLastOrNull() ?: return@post) {
             is Act.Placed -> { build.remove(u.id); meshes.remove(u.id); rebuildBolts() }   // a brace's two bolts go with it
             is Act.Bolted -> { build.bolts.removeAll { it.same(u.b) }; rebuildBolts() }
         }
         a.sound(Sfx.TICK, 0.9f, 0.5f); changed()
     }
-    fun startOver() = post { if (phase == Phase.TEST) endTest(); build.reset(); undo.clear(); rebuildAll(); changed(); a.diary("start over") }
+    fun startOver() = post {
+        if (phase == Phase.TEST || sim != null) endTest()
+        kit?.let { kitStep = 0; it.apply(build, 0) } ?: build.reset()
+        undo.clear(); rebuildAll(); changed(); a.diary("start over" + (kit?.let { " (kit ${it.id})" } ?: ""))
+    }
     fun loadDemo(bolts: Int = 2) = post {
         if (phase == Phase.TEST) endTest()
         if (mission == Mission.BRIDGE) com.metavitae.arbuild.engine.Demo.bridge(build, bolts)
         else if (mission == Mission.CART) com.metavitae.arbuild.engine.Demo.cart(build, bolts > 0)
         else if (mission == Mission.DRAWBRIDGE) com.metavitae.arbuild.engine.Demo.drawbridge(build, when (bolts) { 0 -> 0; 3 -> 2; else -> 1 })
+        else if (mission == Mission.RAMP) com.metavitae.arbuild.engine.Demo.axleCart(build, bolts > 0)
         else com.metavitae.arbuild.engine.Demo.tower(build, bolts > 0)
         undo.clear(); rebuildAll(); changed()
         if (phase == Phase.PLACING && !arOn) phase = Phase.BUILD
@@ -305,13 +332,58 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     /** switch to another mission and its own saved build */
     fun switchMission(m: Mission, saved: String?) = post {
         if (phase == Phase.TEST || sim != null) endTest()
-        mission = m
+        mission = m; kit = null
         if (saved == null) build.reset() else build.load(saved)
         undo.clear(); rebuildAll(); changed()
         a.diary("mission: ${m.title} · ${build.pieces.size - 1} saved pieces")
     }
 
+    // ---------------------------------------------------------------- kits (0.6.0): a known model, step by step
+    fun enterKit(k: Kit, step: Int) = post {
+        if (phase == Phase.TEST || sim != null) endTest()
+        kit = k; kitStep = step.coerceIn(0, k.steps.size)
+        if (!k.apply(build, kitStep)) { kitStep = 0; k.apply(build, 0) }
+        undo.clear(); rebuildAll(); changed()
+        a.diary("kit: ${k.title} · step $kitStep of ${k.steps.size}")
+    }
+    /** the tap with the right tool, near the next step's ghost (on screen: AR fingers are not precise), puts it in */
+    private fun kitTap(x: Float, y: Float) {
+        val k = kit ?: return
+        val st = k.steps.getOrNull(kitStep) ?: run { a.onKitHint(GameActivity.KH_DONE); return }
+        val want = st.piece?.kind
+        if (tool != want) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_TOOL); return }
+        val spots = st.piece?.cells()?.map { floatArrayOf(it[0] + 0.5f, it[1] + 0.5f, it[2] + 0.5f) } ?: st.bolts.map { floatArrayOf(it.px, it.py, it.pz) }
+        val reach = 70f * a.density
+        if (spots.none { c -> screenOf(c)?.let { hypot(it[0] - x, it[1] - y) < reach } == true }) {
+            a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(if (st.piece == null) GameActivity.KH_BOLT else GameActivity.KH_GHOST); return
+        }
+        st.piece?.let { tp ->
+            val p = build.placePiece(tp) ?: run { a.diary("kit step ${kitStep + 1}: piece did not fit"); return }
+            meshes[p.id] = pieceMesh(p)
+            a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - p.kind.len) / 9f, 0.9f); a.buzz(14)
+        }
+        build.bolts.addAll(st.bolts)
+        if (st.bolts.isNotEmpty()) { rebuildBolts(); a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25) }
+        kitStep++
+        a.diary("kit ${k.id} step $kitStep of ${k.steps.size}: " + (st.piece?.let { "${it.kind.label} at ${it.x},${it.y},${it.z} ${it.axis}" } ?: "${st.bolts.size} bolts"))
+        rebuildKitGhost(); changed()
+    }
+    /** where a point in build cells shows on screen (null = behind the camera) */
+    private fun screenOf(c: FloatArray): FloatArray? {
+        Matrix.multiplyMM(tmp, 0, vp, 0, buildM, 0)
+        v4[0] = c[0]; v4[1] = c[1]; v4[2] = c[2]; v4[3] = 1f
+        Matrix.multiplyMV(r4, 0, tmp, 0, v4, 0)
+        if (r4[3] <= 1e-4f) return null
+        return floatArrayOf((r4[0] / r4[3] + 1f) / 2f * w, (1f - r4[1] / r4[3]) / 2f * h)
+    }
+    private fun rebuildKitGhost() {
+        val st = kit?.steps?.getOrNull(kitStep)
+        kitGhost = st?.piece?.let { pieceMesh(it) }
+        kitBolts = st?.bolts?.takeIf { it.isNotEmpty() }?.let { bs -> val o = ArrayList<Float>(); for (b in bs) { hexOf(o, b, true); hexOf(o, b, false) }; buf(o.toFloatArray()) }
+    }
+
     private fun changed() {
+        kit?.let { k -> goalMet = kitStep >= k.steps.size; a.onKitChanged(k, kitStep); return }
         val loose = build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 }
         val j = build.joints()
         goalMet = mission.ready(build)
@@ -323,19 +395,20 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     fun startTest() = post {
         if (phase != Phase.BUILD || sim != null) return@post
         clearPreview()
-        val load = if (mission.ready(build)) mission.load(build) else null
-        sim = Sim(build, load, mission.test); phase = Phase.TEST
+        val load = if (kit == null && mission.ready(build)) mission.load(build) else null
+        sim = Sim(build, load, testKind); phase = Phase.TEST
         loadMesh = load?.let { l -> val o = ArrayList<Float>(); box(o, l.x + 0.03f, l.y + 0.03f, l.z + 0.03f, l.x + l.sx - 0.03f, l.y + l.sy - 0.03f, l.z + l.sz - 0.03f, BooleanArray(6)); buf(o.toFloatArray()) }
         // bolt halves ride on their own piece during the test
         boltParts.clear()
         for (b in build.bolts) { boltParts.add(b.a to boltHalf(b, true)); boltParts.add(b.b to boltHalf(b, false)) }
-        when (mission.test) {
+        when (testKind) {
             TestKind.PUSH -> { a.sound(Sfx.CLANK, 0.7f, 1f); a.buzz(40) }
+            TestKind.RAMP -> a.sound(Sfx.RATCHET, 0.6f, 0.8f)
             TestKind.LIFT -> { a.sound(Sfx.RATCHET, 0.7f, 1f); winchT = 0f }
             else -> a.sound(Sfx.RATTLE, 1f, 0.7f)
         }
-        a.diary("${mission.test.name.lowercase()} test started: ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts, ${build.groups().size} solid groups, ${sim?.hingeCount} pivots" + (if (load != null) ", iron block on" else "") +
-            (if (mission.test == TestKind.LIFT) (if (sim?.hasWinch == true) ", winch on the deck's hinge" else ", no hinge for the winch") else ""))
+        a.diary("${testKind.name.lowercase()} test started" + (kit?.let { " (kit ${it.id}, step $kitStep of ${it.steps.size})" } ?: "") + ": ${build.pieces.size - 1} pieces, ${build.bolts.size} bolts, ${build.groups().size} solid groups, ${sim?.hingeCount} pivots" + (if (load != null) ", iron block on" else "") +
+            (if (testKind == TestKind.LIFT) (if (sim?.hasWinch == true) ", winch on the deck's hinge" else ", no hinge for the winch") else ""))
         a.onTestStarted()
     }
     private var rattleT = 0f
@@ -354,8 +427,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (s.shaking && rattleT <= -0.35f) { a.sound(Sfx.RATTLE, 0.9f + Math.random().toFloat() * 0.2f, 0.35f); rattleT = 0f }
         if (s.done) {
             val v = s.verdict()
-            val ok = v.stood && mission.ready(build)
-            a.diary("test over (${mission.title}): " + (if (v.fell.isEmpty()) "nothing fell or tipped" else "${v.fell.size} pieces fell or tipped") +
+            val ok = v.stood && (kit?.let { kitStep >= it.steps.size } ?: mission.ready(build))
+            a.diary("test over (${kit?.title ?: mission.title}): " + (if (v.fell.isEmpty()) "nothing fell or tipped" else "${v.fell.size} pieces fell or tipped") +
                 (if (v.behind.isNotEmpty()) " · ${v.behind.size} pieces short of the line" else "") +
                 (v.loadHeld?.let { if (it) " · block held" else " · block dropped" } ?: "") +
                 (v.opened?.let { " · opened %.0f°".format(it) } ?: "") + " · mission " + (if (ok) "PASSED" else "not yet"))
@@ -528,6 +601,12 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA); GLES20.glDepthMask(false)
         if (!placing) goalMesh?.let { drawMesh(it, buildM, if (goalMet) GOAL_OK else GOAL, 0.45f, 0.3f) }
         ghostMesh?.let { gm -> ghost?.let { drawMesh(gm, buildM, GHOST, 0.5f, 0.4f) } }
+        // a kit's next step: its piece (and bolts) breathing see-through where they go
+        if (!testing && !placing) {
+            val br = 0.5f + 0.5f * sin(SystemClock.uptimeMillis() / 1000f * 4f)
+            kitGhost?.let { drawMesh(it, buildM, GHOST, 0.3f + 0.25f * br, 0.3f + 0.3f * br) }
+            kitBolts?.let { drawMesh(it, buildM, BOLT, 0.45f + 0.45f * br, 0.6f * br) }
+        }
         GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND)
     }
 
@@ -557,7 +636,12 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         box(tb, -30f, -0.6f, -30f, 30f + Build.N, -0.02f, 30f + Build.N, holes = BooleanArray(6))
         tableMesh = buf(tb.toFloatArray())
         val gb = ArrayList<Float>(); val n = Build.N.toFloat(); val th = 0.12f
-        if (mission == Mission.CART) {
+        rebuildKitGhost()
+        if (kit != null) {
+            riverMesh = null
+            // kits: no mission marks, only the finish line for a rolling model
+            if (kit?.test == TestKind.PUSH || kit?.test == TestKind.RAMP) box(gb, Cart.FINISH_X - 0.15f, 0f, -3f, Cart.FINISH_X + 0.15f, 0.06f, n + 3f, BooleanArray(6))
+        } else if (mission == Mission.CART || mission == Mission.RAMP) {
             riverMesh = null
             // the finish line, painted on the table a little past the base's right edge
             box(gb, Cart.FINISH_X - 0.15f, 0f, -3f, Cart.FINISH_X + 0.15f, 0.06f, n + 3f, BooleanArray(6))
@@ -584,6 +668,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val out = ArrayList<Float>(36 * 9)
         if (p.kind == Kind.WHEEL) { wheel(out, p); return buf(out.toFloatArray()) }
         if (p.kind == Kind.BRACE) { brace(out, p); return buf(out.toFloatArray()) }
+        if (p.kind == Kind.AXLE) { axle(out, p); return buf(out.toFloatArray()) }
         if (p.kind == Kind.BRACKET) {
             // an angle bracket: two short arms with holes, joined at the corner
             for ((i, bx) in p.boxes().withIndex()) {
@@ -622,6 +707,32 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val q = if (sg > 0) arrayOf(corner(-1f, -1f), corner(1f, -1f), corner(1f, 1f), corner(-1f, 1f))
                     else arrayOf(corner(-1f, -1f), corner(-1f, 1f), corner(1f, 1f), corner(1f, -1f))
             for (i in intArrayOf(0, 1, 2, 0, 2, 3)) { val v = q[i]; o.add(v[0]); o.add(v[1]); o.add(v[2]); o.add(n[0]); o.add(n[1]); o.add(n[2]); o.add(0f); o.add(0f); o.add(0f) }
+        }
+    }
+
+    /** an axle: a thin round rod along its line, with a collar ring at each end (where the wheels are fixed) */
+    private fun axle(o: ArrayList<Float>, p: Piece) {
+        val k = p.axis.ordinal
+        val c = floatArrayOf(p.x + 0.5f, p.y + 0.5f, p.z + 0.5f)
+        val len = p.size[k].toFloat()
+        c[k] = p.lo[k].toFloat()
+        cylinder(o, c, k, 0.05f, len - 0.05f, Sim.AXLE_R)
+        cylinder(o, c, k, 0.08f, 0.45f, 0.40f); cylinder(o, c, k, len - 0.45f, len - 0.08f, 0.40f)
+    }
+    /** a closed round tube along axis [k], from [a] to [b] past [c0], radius [r] */
+    private fun cylinder(o: ArrayList<Float>, c0: FloatArray, k: Int, a: Float, b: Float, r: Float) {
+        val u = if (k == 0) 1 else 0; val v = if (k == 2) 1 else 2
+        val seg = 14
+        fun pt(ang: Float, t: Float) = FloatArray(3).also { it[0] = c0[0]; it[1] = c0[1]; it[2] = c0[2]; it[k] += t; it[u] += r * cos(ang); it[v] += r * sin(ang) }
+        fun put(q: FloatArray, n: FloatArray) { o.add(q[0]); o.add(q[1]); o.add(q[2]); o.add(n[0]); o.add(n[1]); o.add(n[2]); o.add(0f); o.add(0f); o.add(0f) }
+        for (i in 0 until seg) {
+            val a0 = i * 2f * PI.toFloat() / seg; val a1 = (i + 1) * 2f * PI.toFloat() / seg
+            val n0 = FloatArray(3).also { it[u] = cos(a0); it[v] = sin(a0) }; val n1 = FloatArray(3).also { it[u] = cos(a1); it[v] = sin(a1) }
+            val p00 = pt(a0, a); val p01 = pt(a0, b); val p10 = pt(a1, a); val p11 = pt(a1, b)
+            put(p00, n0); put(p10, n1); put(p11, n1); put(p00, n0); put(p11, n1); put(p01, n0)
+            val na = FloatArray(3).also { it[k] = -1f }; val nb = FloatArray(3).also { it[k] = 1f }
+            val ca = FloatArray(3).also { it[0] = c0[0]; it[1] = c0[1]; it[2] = c0[2]; it[k] += a }; val cb = FloatArray(3).also { it[0] = c0[0]; it[1] = c0[1]; it[2] = c0[2]; it[k] += b }
+            put(ca, na); put(p10, na); put(p00, na); put(cb, nb); put(p01, nb); put(p11, nb)
         }
     }
 
@@ -702,7 +813,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     }
 
     // ---------------------------------------------------------------- small things
-    private fun colourOf(k: Kind) = when (k) { Kind.BASE -> BASE; Kind.PLATE -> PLATE; Kind.BEAM9, Kind.BRACE -> STEEL_DARK; Kind.WHEEL -> TYRE; Kind.BRACKET -> BRACKET; else -> STEEL }
+    private fun colourOf(k: Kind) = when (k) { Kind.BASE -> BASE; Kind.PLATE -> PLATE; Kind.BEAM9, Kind.BRACE -> STEEL_DARK; Kind.WHEEL -> TYRE; Kind.BRACKET -> BRACKET; Kind.AXLE -> AXLE_STEEL; else -> STEEL }
     private fun buf(f: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(max(4, f.size * 4)).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(f); position(0) }
     private fun program(vs: String, fs: String): Int {
         fun sh(type: Int, src: String) = GLES20.glCreateShader(type).also {
@@ -729,6 +840,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         const val ZOOM_MAX = 3f
         val TYRE = floatArrayOf(0.24f, 0.25f, 0.27f)
         val BRACKET = floatArrayOf(0.62f, 0.66f, 0.62f)
+        val AXLE_STEEL = floatArrayOf(0.82f, 0.84f, 0.88f)
 
         const val MESH_VS = """
             attribute vec3 p; attribute vec3 n; attribute vec3 u;

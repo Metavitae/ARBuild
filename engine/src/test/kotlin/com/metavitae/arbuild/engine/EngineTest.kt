@@ -235,4 +235,48 @@ class EngineTest {
             assertEquals("only a one-bolt hinge opens and comes back", hinge == 1, v.stood)
         }
     }
+    // ------------------------------------------------------------ 0.6.0: axle rod with collars, ramp run, kits
+
+    @Test fun axlesMakeWheelsetsAndBearings() {
+        val b = Build(); Demo.axleCart(b)
+        assertEquals("two axles, each with a wheel fixed on both ends", 2, Ramp.wheelsets(b))
+        val j = b.joints()
+        val wheelset = j.groups.filter { g -> g.any { it.kind == Kind.AXLE } }
+        assertEquals(2, wheelset.size)
+        assertTrue("collars: both wheels in the axle's solid group", wheelset.all { g -> g.count { it.kind == Kind.WHEEL } == 2 })
+        assertEquals("each axle turns in the frame: one pivot on its own line", 2, j.hinges.size)
+        assertTrue(j.hinges.all { it.axis == Axis.Z.ordinal })
+        assertNull(Mission.RAMP.missing(b))
+        val s = b.save(); val c = Build(); assertTrue(c.load(s)); assertEquals(s, c.save()); assertEquals(2, Ramp.wheelsets(c))
+        b.bolts.add(Bolt(b.at(1, 1, 1)!!, Build.BASE_ID, 1, 1, 1, 1, 0, 1))
+        assertNotNull("bolted to the base", Mission.RAMP.missing(b))
+        val d = Build(); Demo.axleCart(d, wheels = false)
+        assertNotNull("no axles", Mission.RAMP.missing(d))
+        assertEquals(TestKind.RAMP, Mission.RAMP.test)
+    }
+
+    @Test fun rampRollsWheelsSlidingFrameHolds() {
+        for (wheels in listOf(true, false)) {
+            val b = Build(); Demo.axleCart(b, wheels)
+            val sim = Sim(b, null, TestKind.RAMP); val v = sim.runAll()
+            val xs = b.pieces.filter { it.id != Build.BASE_ID }.map { "%.1f".format(sim.centreNow(it.id)[0]) }
+            println("ramp wheels=$wheels: t=%.2f s, centres x=$xs tipped=${v.fell} behind=${v.behind}".format(sim.t))
+            sim.close()
+            assertEquals(wheels, v.stood)
+        }
+    }
+
+    @Test fun kitsBuildStepByStepAndPass() {
+        for (k in Kit.ALL) {
+            for (n in 0..k.steps.size) { val b = Build(); assertTrue("${k.id}: step $n applies", k.apply(b, n)) }
+            val b = Build(); k.apply(b, k.steps.size)
+            assertEquals(k.pieceCount, b.pieces.size - 1)
+            assertTrue("${k.id}: every bolt joins pieces that exist", b.bolts.all { b.piece(it.a) != null && b.piece(it.b) != null })
+            val loose = b.pieces.count { it.id != Build.BASE_ID && b.boltCount(it.id) == 0 }
+            val sim = Sim(b, null, k.test); val v = sim.runAll(); sim.close()
+            println("kit ${k.id}: ${k.steps.size} steps, ${k.pieceCount} pieces, ${b.bolts.size} bolts, loose=$loose, needs=${k.needs.map { it.name }}, height ${b.height()} · ${k.test}: fell=${v.fell} behind=${v.behind}")
+            assertEquals("${k.id}: nothing loose", 0, loose)
+            assertTrue("${k.id} passes its own test", v.stood)
+        }
+    }
 }
