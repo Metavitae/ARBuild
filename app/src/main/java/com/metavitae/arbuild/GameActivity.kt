@@ -53,6 +53,7 @@ class GameActivity : Activity() {
         const val G_BASE = 0; const val G_TOOL9 = 1; const val G_PLACED = 2; const val G_TOOLBOLT = 3; const val G_BOLTED = 4; const val G_TEST = 5
         const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5; const val H_BRACE = 6; const val H_TOO_CLOSE = 7; const val H_SLIDE = 8
         const val KH_TOOL = 0; const val KH_GHOST = 1; const val KH_BOLT = 2; const val KH_DONE = 3
+        const val KH_SHAPE = 4; const val KH_ON_BASE = 5; const val KH_NO_ROOM_KIT = 6; const val KH_MOVE_FIRST = 7
         const val ICON_PIECE = 0; const val ICON_BOLT = 1; const val ICON_GROUP = 2
         const val WHERE_TRAY = 0; const val WHERE_MODEL = 1; const val WHERE_TO_MODEL = 2
         val STEEL = Color.rgb(150, 190, 230); val BRASS = Color.rgb(232, 182, 90); val INK = Color.argb(215, 12, 15, 22)
@@ -265,16 +266,19 @@ class GameActivity : Activity() {
             }
         })
     }
+    // 0.8.3: a long press (finger still for 0.6 s) on a placed piece picks it up to move it
+    private var pressX = 0f; private var pressY = 0f
+    private val longPress = Runnable { stage?.touch(4, pressX, pressY) }
     private fun touch(e: MotionEvent) {
         val s = stage ?: return
         if (card.visibility == View.VISIBLE) return
         scaler.onTouchEvent(e)
-        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) { pinching = true; s.touch(3, e.x, e.y) }
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) { pinching = true; ui.removeCallbacks(longPress); s.touch(3, e.x, e.y) }
         if (pinching) { if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) pinching = false; return }
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> s.touch(0, e.x, e.y)
-            MotionEvent.ACTION_MOVE -> s.touch(1, e.x, e.y)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> s.touch(2, e.x, e.y)
+            MotionEvent.ACTION_DOWN -> { pressX = e.x; pressY = e.y; ui.removeCallbacks(longPress); ui.postDelayed(longPress, 600); s.touch(0, e.x, e.y) }
+            MotionEvent.ACTION_MOVE -> { if (Math.hypot((e.x - pressX).toDouble(), (e.y - pressY).toDouble()) > 12 * density) ui.removeCallbacks(longPress); s.touch(1, e.x, e.y) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(longPress); s.touch(2, e.x, e.y) }
         }
     }
 
@@ -635,7 +639,8 @@ class GameActivity : Activity() {
     private fun enterKit(k: Kit) {
         kit = k; prefs.edit().putString("kit", k.id).apply()
         val guided = prefs.getBoolean("kitguided_${k.id}", k.forMission != null)
-        stage?.enterKit(k, guided, prefs.getInt("kitstep_${k.id}", 0), prefs.getString("kitfree_${k.id}", null), prefs.getString("kittray_${k.id}", null))
+        stage?.enterKit(k, guided, prefs.getInt("kitstep_${k.id}", 0), prefs.getString("kitfree_${k.id}", null), prefs.getString("kittray_${k.id}", null),
+            prefs.getInt("kitdx_${k.id}", 0), prefs.getInt("kitdz_${k.id}", 0))
         testBtn.text = testLabel(k.test)
         refreshToolbox()
         if (guided && k.forMission != null) pickTool(k.steps.firstNotNullOfOrNull { it.piece?.kind } ?: Kind.BEAM)
@@ -865,6 +870,10 @@ class GameActivity : Activity() {
             }
         }
     }
+    /** 0.8.3: where the player put the kit (its first piece), kept with the kit */
+    fun onKitOffset(k: Kit, dx: Int, dz: Int) { prefs.edit().putInt("kitdx_${k.id}", dx).putInt("kitdz_${k.id}", dz).apply() }
+    fun onMoveStarted() = runOnUiThread { lastHint = -1; hintText(T("Moving it: slide to the new spot and lift your finger. Its bolts come out; bolt it again there.", "Moviéndola: desliza al nuevo lugar y suelta. Sus pernos salen; atorníllala de nuevo ahí.")) }
+    fun onPieceMoved() = runOnUiThread { lastHint = -1; hintText(T("Moved. Bolt it again · Undo puts it back.", "Movida. Atorníllala de nuevo · Deshacer la regresa.")) }
     fun onKitHint(code: Int) = runOnUiThread {
         val k = kit ?: return@runOnUiThread
         val st = k.steps.getOrNull(stage?.kitStep ?: 0)
@@ -873,6 +882,13 @@ class GameActivity : Activity() {
             KH_GHOST -> if (st?.attach == null && st?.piece?.kind?.dragged == true) T("Slide along the green ghost, from one end to the other (or just tap it).", "Desliza sobre el fantasma verde, de una punta a la otra (o solo tócalo).")
                 else if (st?.attach != null) T("Tap the green ghost on the model: the group from the tray goes there.", "Toca el fantasma verde en el modelo: el grupo de la bandeja va ahí.") else T("Tap the green ghost: that's where it goes.", "Toca el fantasma verde: ahí va.")
             KH_BOLT -> T("Tap the glowing bolt to fasten it.", "Toca el perno que brilla para fijarlo.")
+            KH_SHAPE -> k.steps[0].piece.let { p0 ->
+                if (p0?.kind == Kind.BEAM) { val n = p0.cellCount; val up = p0.size[1] > 1
+                    T("Same as the green one: a beam $n holes long, " + (if (up) "standing up." else "lying down, the same way."), "Igual que la verde: una viga de $n agujeros, " + (if (up) "de pie." else "acostada, en la misma dirección.")) }
+                else T("Same piece as the green ghost, turned the same way.", "La misma pieza que el fantasma verde, girada igual.") }
+            KH_ON_BASE -> T("This model starts on the base: put the first piece on a base hole.", "Este modelo empieza en la base: pon la primera pieza en un agujero de la base.")
+            KH_NO_ROOM_KIT -> T("The whole model wouldn't fit on the base from there. Try a hole nearer the middle.", "El modelo completo no cabría en la base desde ahí. Prueba un agujero más al centro.")
+            KH_MOVE_FIRST -> T("In a kit only the first piece can move (right after you place it). Undo goes back a step.", "En un kit solo se mueve la primera pieza (justo después de ponerla). Deshacer regresa un paso.")
             else -> T("Model built: press “${testLabel(k.test)}”.", "Modelo listo: presiona “${testLabel(k.test)}”.")
         })
     }
@@ -927,6 +943,7 @@ class GameActivity : Activity() {
         else lines += T("Drag empty space to walk around the workbench.", "Arrastra el espacio vacío para rodear el banco de trabajo.")
         lines += T("Pinch with two fingers to look closer. Keep the phone back a little: up close the camera loses the table.", "Pellizca con dos dedos para ver de cerca. Mantén el teléfono un poco lejos: muy cerca la cámara pierde la mesa.")
         lines += T("Pick a piece, touch a hole and slide to where it should end: a see-through piece follows your finger. A beam is as long as your slide; slide back past the start and it grows the other way too, so the hole you touched can be in its middle. Lift to fix it. Wheels and brackets: just tap, ↻ turns them.", "Elige una pieza, toca un agujero y desliza hasta donde debe terminar: una pieza transparente sigue tu dedo. Una viga mide lo que deslizas; si regresas más allá del inicio crece también hacia el otro lado, así el agujero que tocaste puede quedar en medio. Suelta para fijarla. Ruedas y escuadras: solo toca, ↻ las gira.")
+        lines += T("Hold a placed piece still for a moment to pick it up, then slide it to a new spot. Its bolts come out. In a kit, put the first piece on any hole: the whole model follows it.", "Mantén el dedo quieto sobre una pieza para levantarla y deslízala a otro lugar. Sus pernos salen. En un kit, pon la primera pieza en cualquier agujero: todo el modelo la sigue.")
         lines += T("↺ Reset clears this build (your stars stay). Undo brings it back.", "↺ Reiniciar borra esta construcción (tus estrellas se quedan). Deshacer la regresa.")
         lines += T("Bolt: tap where two pieces meet. One bolt is a pivot (they can turn); a second bolt in another hole locks them. Unbolted pieces just rest.", "Perno: toca donde se juntan dos piezas. Un perno es un pivote (pueden girar); un segundo perno en otro agujero las fija. Sin perno solo se apoyan.")
         lines += T("Shake test: real physics shakes the table. Did it stand?", "Prueba de sacudida: física real sacude la mesa. ¿Se mantuvo?")

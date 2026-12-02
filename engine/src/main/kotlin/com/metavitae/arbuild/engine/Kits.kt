@@ -47,6 +47,26 @@ class Kit(
         st.piece?.let { if (on.placePiece(it) == null) return false }
         on.bolts.addAll(st.bolts); return true
     }
+    /**
+     * 0.8.3 (founder 12-01: "I wanted to move the beam from the spot it's set"): the same kit moved (dx, dz) holes on the
+     * base, so the model stands wherever the player put its first piece. Tray steps stay where they are; groups land moved.
+     */
+    fun shifted(dx: Int, dz: Int): Kit {
+        if (dx == 0 && dz == 0) return this
+        fun mv(p: Piece) = Piece(p.id, p.kind, p.x + dx, p.y, p.z + dz, p.axis, p.flip, p.end?.let { intArrayOf(it[0] + dx, it[1], it[2] + dz) })
+        fun mvb(b: Bolt) = Bolt(b.a, b.b, b.ax + dx, b.ay, b.az + dz, b.bx + dx, b.by, b.bz + dz)
+        val st = steps.map { s ->
+            when {
+                s.onTray -> s
+                s.attach != null -> KitStep(null, emptyList(), attach = intArrayOf(s.attach[0] + dx, s.attach[1], s.attach[2] + dz), copy = s.copy)
+                else -> KitStep(s.piece?.let { mv(it) }, s.bolts.map { mvb(it) })
+            }
+        }
+        return Kit(id, set, title, titleEs, inspired, inspiredEs, lesson, lessonEs, test, st, forMission)
+    }
+    /** does the whole model, moved (dx, dz), fit on the base? */
+    fun fitsShifted(dx: Int, dz: Int): Boolean = shifted(dx, dz).apply(Build(), Build(Kind.TRAY), steps.size)
+
     /** the group an attach step lifts: the tray's pieces after the steps before it */
     fun groupAt(n: Int): Group? {
         if (steps.getOrNull(n)?.attach == null) return null

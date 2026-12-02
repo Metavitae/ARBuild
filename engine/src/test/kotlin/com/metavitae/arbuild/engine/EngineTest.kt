@@ -388,4 +388,18 @@ class EngineTest {
         val st = b.wheelAt(intArrayOf(9, 1, 2), Axis.Z, onTop = true)!!; assertEquals(1, st.lo[1])
         assertNull(Build().wheelAt(intArrayOf(9, 1, 2), Axis.Z, onTop = false))
     }
+
+    // ------------------------------------------------------------ 0.8.3: the kit stands where the first piece went
+
+    @Test fun kitsMoveWithTheirFirstPiece() {
+        for (k in Kit.CHALLENGE) {
+            val m = k.shifted(1, 1)
+            val a = Build(); k.apply(a, Build(Kind.TRAY), k.steps.size)
+            val b = Build(); assertTrue("${k.id} moved fits", m.apply(b, Build(Kind.TRAY), m.steps.size))
+            assertEquals(a.pieces.size, b.pieces.size); assertEquals(a.bolts.size, b.bolts.size)
+            for ((p, q) in a.pieces.zip(b.pieces)) if (p.id != Build.BASE_ID) assertEquals(listOf(p.lo[0] + 1, p.lo[1], p.lo[2] + 1), q.lo.toList())
+        }
+        assertFalse("off the base", Kit.LADDER.fitsShifted(8, 0))
+        assertTrue(Kit.LADDER.fitsShifted(3, -3))
+    }
 }
