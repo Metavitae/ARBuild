@@ -84,6 +84,11 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     @Volatile var tool: Kind? = Kind.BEAM           // null = the Bolt tool
     /** 0.8.4: MODE_MOVE / MODE_ERASE tools; MODE_PIECE = the piece or Bolt tool above */
     @Volatile var mode = MODE_PIECE
+    /**
+     * 0.8.7 (founder 12-02, stuck at the bench's first step): seen from above, sliding "up" the screen runs along the table,
+     * so a standing beam could hardly be made. With this on, a beam slides straight up from the hole; the slide sets its length.
+     */
+    @Volatile var standing = false
     /** 0.8.0: the side tray shows only once a kit has taught groups (founder 12-01: "much cleaner and simpler") */
     @Volatile var trayOn = true
     @Volatile var axis: Axis = Axis.Y
@@ -473,6 +478,17 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val p0 = screenOf(floatArrayOf(s[0] + 0.5f, s[1] + 0.5f, s[2] + 0.5f), m) ?: return
         val fx = x - p0[0]; val fy = y - p0[1]; val fl = hypot(fx, fy)
         if (k == Kind.PLATE) { plateAround(b, m, s, p0, fx, fy, fl); return }
+        if (k == Kind.BEAM && standing) {
+            if (fl < 14f * a.density) { if (ghost != null) { ghost = null; ghostMesh = null }; return }
+            val up = intArrayOf(0, 1, 0)
+            val p1 = screenOf(floatArrayOf(s[0] + 0.5f, s[1] + 1.5f, s[2] + 0.5f), m) ?: return
+            val hole = hypot(p1[0] - p0[0], p1[1] - p0[1]).coerceAtLeast(8f)
+            var len = (Math.round(fl / hole) + 1).coerceIn(Build.BEAM_MIN, Build.BEAM_MAX)
+            var p = b.dragProposal(k, s, up, len)
+            while (p == null && len > Build.BEAM_MIN) { len--; p = b.dragProposal(k, s, up, len) }
+            if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
+            showDragGhost(k, p, s); return
+        }
         val locked = dragDir
         if (k == Kind.BEAM && locked != null) { beamThrough(b, m, s, p0, locked, fx, fy); return }
         if (fl < 14f * a.density) { if (ghost != null) { ghost = null; ghostMesh = null }; return }
@@ -744,7 +760,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private fun guidedBolt(hit: Hit) {
         val k = geo() ?: return
         val st = k.steps.getOrNull(kitStep)
-        if (st == null || st.bolts.isEmpty() || st.attach != null) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.kitSays("Not yet: first put in the green piece.", "Aún no: primero pon la pieza verde."); return }
+        if (st == null || st.bolts.isEmpty() || st.attach != null) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.kitSays("No bolts yet: step ${kitStep + 1} is a piece (see 📖 Manual). Bolts come once it's in.", "Aún no hay pernos: el paso ${kitStep + 1} es una pieza (mira el 📖 Manual). Los pernos vienen después."); return }
         if (st.onTray != pickedTray) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_BOLT); return }
         val sn = snap()
         val on = on(pickedTray)

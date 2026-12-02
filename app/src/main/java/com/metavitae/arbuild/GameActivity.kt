@@ -96,6 +96,25 @@ class GameActivity : Activity() {
         for ((kk, bt) in toolBtns) styleChip(bt, s.mode == Stage.MODE_PIECE && kk == s.tool, kk == null)
         for ((m, bt) in modeBtns) styleChip(bt, s.mode == m, false)
     }
+    /** 0.8.7: ⤒ is "stand it up / lay it down" while moving a beam, and the standing-beam switch while the Beam tool is picked */
+    private fun tipPressed() {
+        val s = stage ?: return
+        if (s.carrying) { s.tipCarry(); return }
+        s.standing = !s.standing
+        sfx.play(Sfx.TICK, 1.3f, 0.35f); styleTip()
+        lastHint = -1
+        hintText(if (s.standing) T("Standing beams: touch a hole and slide any way; the beam grows straight up, as tall as your slide.", "Vigas de pie: toca un agujero y desliza hacia cualquier lado; la viga crece hacia arriba, tan alta como deslizas.")
+                 else T("Lying beams: slide along the holes.", "Vigas acostadas: desliza a lo largo de los agujeros."))
+        diary("standing beams " + if (s.standing) "on" else "off")
+    }
+    private fun styleTip() {
+        if (!::tipBtn.isInitialized) return
+        val s = stage ?: return
+        val carry = s.carrying
+        tipBtn.visibility = if ((carry && s.carryTippable) || (!carry && s.mode == Stage.MODE_PIECE && s.tool == Kind.BEAM)) View.VISIBLE else View.GONE
+        tipBtn.text = if (carry) T("⤒ Stand up / lay down", "⤒ Parar / acostar") else if (s.standing) T("⤒ Standing ✓", "⤒ De pie ✓") else T("⤒ Stand up", "⤒ De pie")
+        styleChip(tipBtn, !carry && s.standing, false)
+    }
     private fun pickMode(m: Int) {
         val s = stage ?: return
         s.mode = if (s.mode == m) Stage.MODE_PIECE else m
@@ -215,7 +234,7 @@ class GameActivity : Activity() {
         // 0.8.0 (founder 12-01: "a reset button for each build"): clears this build only; Undo brings it back
         resetBtn = chip(T("↺ Reset", "↺ Reiniciar")) { stage?.resetBuild() }
         // 0.8.6: while moving a beam: stand it up or lay it down; in a kit: the step-by-step manual booklet
-        tipBtn = chip(T("⤒ Stand up / lay down", "⤒ Parar / acostar")) { stage?.tipCarry() }.apply { visibility = View.GONE }
+        tipBtn = chip(T("⤒ Stand up", "⤒ De pie")) { tipPressed() }.apply { visibility = View.GONE }
         bookBtn = chip(T("📖 Manual", "📖 Manual")) { kit?.let { k -> openBook(k, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) } }.apply { visibility = View.GONE }
         testBtn = chip(T("Shake test", "Prueba de sacudida"), main = true) { if (!physicsOk) hintText(T("Physics could not start on this phone", "La física no pudo iniciar en este teléfono")) else stage?.startTest() }
         // 0.6.1: lift the group built on the side tray (shown when the tray has pieces); while carrying it says "Put back"
@@ -416,6 +435,7 @@ class GameActivity : Activity() {
         turnBtn.alpha = 1f
         // 0.8.0: sliding pieces set their own direction; Turn only shows where it still means something
         turnBtn.visibility = if (s.carrying || k == Kind.WHEEL || k == Kind.BRACKET) View.VISIBLE else View.GONE
+        styleTip()
     }
 
     // ---------------------------------------------------------------- from the game (GL thread)
@@ -492,7 +512,7 @@ class GameActivity : Activity() {
     fun onCarry(c: Boolean) = runOnUiThread {
         liftBtn.text = if (c) T("Put back", "Regresar") else T("Lift group", "Levantar grupo")
         if (c) copyBtn.visibility = View.GONE
-        tipBtn.visibility = if (c && stage?.carryTippable == true) View.VISIBLE else View.GONE
+        styleTip()
         turnBtn.text = if (c) T("↻ Turn group", "↻ Girar grupo") else turnBtn.text
         turnBtn.alpha = 1f; if (c) turnBtn.visibility = View.VISIBLE
         if (c) hintText(T("Slide over the model: the group follows your finger. Lift your finger to set it down, then bolt it on.", "Desliza sobre el modelo: el grupo sigue tu dedo. Suelta para dejarlo y luego atorníllalo."))
