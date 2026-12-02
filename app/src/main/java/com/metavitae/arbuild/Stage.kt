@@ -75,6 +75,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private fun unzoomY(y: Float) = h / 2f + (y - h / 2f) / zoom
 
     @Volatile var tool: Kind? = Kind.BEAM           // null = the Bolt tool
+    /** 0.8.4: MODE_MOVE / MODE_ERASE tools; MODE_PIECE = the piece or Bolt tool above */
+    @Volatile var mode = MODE_PIECE
     /** 0.8.0: the side tray shows only once a kit has taught groups (founder 12-01: "much cleaner and simpler") */
     @Volatile var trayOn = true
     @Volatile var axis: Axis = Axis.Y
@@ -351,29 +353,21 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
                 }
                 continue
             }
-            if (kind == 4) { startMove(x, y); continue }   // 0.8.3: a long press on a piece picks it up to move it
-            if (kit != null && kitGuided && firstFree()) {
-                // 0.8.3 (founder 12-01): the kit's first piece can go on any hole; the whole model follows it
+            if (mode != MODE_PIECE) {
+                // 0.8.4: the Move and Erase tools (founder 12-01): touch a piece; Move carries it with the finger, Erase takes it off
                 when (kind) {
-                    0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false; dragA = null
-                           val hit = pick(x, y); downOnBuild = hit != null && !pickedTray
-                           if (downOnBuild && tool?.dragged == true) { dragA = hit; dragTray = false; ghost = null; ghostMesh = null; if (tool == Kind.PLATE) dragTo(x, y) }
-                           else if (downOnBuild) preview(hit!!) }
-                    1 -> { if (hypot(x - downX, y - downY) > 12f * a.density) moved = true
-                           if (dragA != null) { if (moved) dragTo(x, y) } else if (downOnBuild) { val hit = pick(x, y); if (hit != null && !pickedTray) preview(hit) } else if (!arOn && moved) orbit(1, x, y)
-                           lastX = x; lastY = y }
-                    2 -> { val g = ghost
-                           if (g != null && !ghostTray) kitStartAt(g) else if (!moved) kitTap(x, y)
-                           clearPreview(); dragA = null; downOnBuild = false }
+                    0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false; clearPreview(); if (mode == MODE_MOVE) startMove(x, y) }
+                    1 -> { if (hypot(x - downX, y - downY) > 12f * a.density) moved = true; if (!arOn && moved) orbit(1, x, y); lastX = x; lastY = y }
+                    2 -> { if (mode == MODE_ERASE && (!moved || hypot(x - downX, y - downY) < 30f * a.density)) erase(x, y) }
                 }
                 continue
             }
-            if (kit != null && kitGuided) {
-                // a kit with the manual on the base: the next step's ghost is fixed, a tap near it with the right tool puts it in
+            if (kit != null && kitGuided && geo()?.steps?.getOrNull(kitStep)?.attach != null) {
+                // a group step: tap the green group to lift the tray's group onto the model (unchanged)
                 when (kind) {
-                    0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false; downOnBuild = pick(x, y) != null }
+                    0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false }
                     1 -> { if (hypot(x - downX, y - downY) > 12f * a.density) moved = true; if (!arOn && moved) orbit(1, x, y); lastX = x; lastY = y }
-                    2 -> { if (!moved || hypot(x - downX, y - downY) < 30f * a.density) kitTap(x, y) else if (downOnBuild && tool?.dragged == true) kitTap(x, y, downX, downY); downOnBuild = false }
+                    2 -> { if (!moved || hypot(x - downX, y - downY) < 30f * a.density) kitTap(x, y) }
                 }
                 continue
             }
@@ -396,9 +390,10 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
                 2 -> {
                     if (downOnBuild) {
                         val hit = pick(x, y)
-                        if (tool == null) { if (hit != null && (!moved || hypot(x - downX, y - downY) < 30f * a.density)) bolt(hit) }
+                        if (tool == null) { if (hit != null && (!moved || hypot(x - downX, y - downY) < 30f * a.density)) { if (kit != null && kitGuided) guidedBolt(hit) else bolt(hit) } }
                         else if (tool == Kind.BRACE && ghost == null) a.hint(GameActivity.H_BRACE)
                         else if (dragA != null && ghost == null) a.hint(if (moved) GameActivity.H_NO_ROOM else GameActivity.H_SLIDE)
+                        else if (kit != null && kitGuided) guidedCommit()
                         else commitGhost()
                     }
                     clearPreview(); braceA = null; dragA = null; downOnBuild = false
@@ -639,17 +634,19 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val p = build.piece(hit.piece) ?: return
         val k = kit
         val guided = k != null && kitGuided
-        if (guided && !(kitStep == 1 && build.pieces.size == 2 && k!!.steps[0].piece != null && !k.steps[0].onTray)) { a.onKitHint(GameActivity.KH_MOVE_FIRST); return }
+        val first = guided && kitStep == 1 && geo()!!.steps[0].piece?.let { samePiece(p, it) } == true && !k!!.steps[0].onTray
+        val extra = guided && !first && !isKitPiece(p, false)
+        if (guided && !first && !extra) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_MOVE_FIRST); return }
         clearPreview(); dragA = null; braceA = null
         carrySnap = Act.Cleared(build.save(), tray.save(), kitStep, kitDx, kitDz)
         build.remove(p.id)
-        if (guided) { kitStep = 0; setOff(0, 0) }
-        carry = Group(listOf(p), emptyList()); carryMode = if (guided) CARRY_KIT_FIRST else CARRY_PIECE; carryCopy = false
+        if (first) { kitStep = 0; setOff(0, 0) }
+        carry = Group(listOf(p), emptyList()); carryMode = if (first) CARRY_KIT_FIRST else CARRY_PIECE; carryCopy = false
         carryOff = null; carryMeshes = emptyList(); carryCell = null
         downX = x; downY = y; lastX = x; lastY = y; moved = false; downOnBuild = true
         rebuildAll()
         a.sound(Sfx.RATCHET, 1.4f, 0.5f); a.buzz(30)
-        a.diary("picked up ${p.kind.label} #${p.id} to move it" + if (guided) " (kit's first piece)" else "")
+        a.diary("picked up ${p.kind.label} #${p.id} to move it" + if (first) " (kit's first piece)" else if (extra) " (not a kit piece yet)" else "")
         a.onCarry(true); a.onMoveStarted()
         carryAim(x, y)
     }
@@ -665,14 +662,118 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private fun setOff(dx: Int, dz: Int) { if (dx != kitDx || dz != kitDz) { kitDx = dx; kitDz = dz; kitRun = null } }
     /** the kit as it is being built here: moved to where its first piece went */
     private fun geo(): Kit? { val k = kit ?: return null; if (kitDx == 0 && kitDz == 0) return k; return kitRun ?: k.shifted(kitDx, kitDz).also { kitRun = it } }
-    /** at the first step, with its piece picked: that piece may go anywhere on the base */
-    private fun firstFree(): Boolean {
-        val st = kit?.steps?.getOrNull(0) ?: return false
-        val p0 = st.piece ?: return false
-        return kitStep == 0 && !st.onTray && tool == p0.kind
+    private fun snap() = Act.Cleared(build.save(), tray.save(), kitStep, kitDx, kitDz)
+    /** the same piece in the same place, whatever its id (beams of any kind count as beams) */
+    private fun samePiece(p: Piece, q: Piece): Boolean {
+        val kp = if (p.kind.isBeam) Kind.BEAM else p.kind; val kq = if (q.kind.isBeam) Kind.BEAM else q.kind
+        if (kp != kq || !p.lo.contentEquals(q.lo) || !p.size.contentEquals(q.size)) return false
+        if (p.kind == Kind.WHEEL || p.kind == Kind.BRACKET) return p.axis == q.axis && p.flip == q.flip
+        return true
     }
+    /** a piece the manual already put in (it stays until Undo); anything else is the player's own extra */
+    private fun isKitPiece(p: Piece, onTray: Boolean): Boolean {
+        val k = geo() ?: return false
+        val b = Build(); val t = Build(Kind.TRAY); if (!k.apply(b, t, kitStep)) return false
+        return (if (onTray) t else b).pieces.any { it.id != Build.BASE_ID && samePiece(it, p) }
+    }
+    private fun sameShape(g: Piece, p0: Piece): Boolean =
+        (if (g.kind.isBeam) Kind.BEAM else g.kind) == (if (p0.kind.isBeam) Kind.BEAM else p0.kind) && g.size.contentEquals(p0.size) && g.lo[1] == p0.lo[1] &&
+            (g.kind != Kind.WHEEL && g.kind != Kind.BRACKET || (g.axis == p0.axis && g.flip == p0.flip))
+
+    /**
+     * 0.8.4 (founder 12-01: "it goes straight into the determined place and bolts itself after one click"): in a kit the
+     * player places every piece and every bolt alone, like free building. The manual only checks: a match ticks the step
+     * off; anything else stays where it was put, and the tip says what is different (Move, Erase or Undo fix it).
+     */
+    private fun guidedCommit() {
+        val g = ghost ?: return
+        val k = geo() ?: return
+        val st = k.steps.getOrNull(kitStep)
+        val p0 = kit!!.steps[0].piece
+        if (kitStep == 0 && st != null && p0 != null && !st.onTray && !ghostTray && sameShape(g, p0)) { if (kitStartAt(g)) return }
+        val sn = snap(); val n = undo.size; val wasTray = ghostTray
+        commitGhost()
+        if (undo.size == n) return
+        undo.removeAt(undo.size - 1); undo.add(sn)
+        if (kitCheck()) return
+        val want = st?.piece
+        val en: String; val es: String
+        when {
+            st == null -> { en = "The model is done: this one is extra. Erase takes it off."; es = "El modelo ya está: esta sobra. Borrar la quita." }
+            want == null -> { en = "This step is bolts: pick Bolt and tap each glowing bolt."; es = "Este paso son pernos: elige Perno y toca cada perno que brilla." }
+            st!!.onTray != wasTray -> { en = if (st.onTray) "The green one is on the side tray, not on the model." else "The green one is on the model, not on the tray."
+                                       es = if (st.onTray) "La verde va en la bandeja, no en el modelo." else "La verde va en el modelo, no en la bandeja." }
+            (if (g.kind.isBeam) Kind.BEAM else g.kind) != (if (want!!.kind.isBeam) Kind.BEAM else want.kind) -> { en = "The manual wants a different piece here: the one shown in green."; es = "La guía pide otra pieza aquí: la que se ve en verde." }
+            !g.size.contentEquals(want!!.size) -> {
+                if (want.kind.isBeam) { val nn = want.cellCount; val up = want.size[1] > 1
+                    en = "The green beam is $nn holes long, " + (if (up) "standing up." else "lying down that way."); es = "La viga verde mide $nn agujeros, " + (if (up) "de pie." else "acostada en esa dirección.") }
+                else { en = "Turn it to lie like the green one (↻)."; es = "Gírala para que quede como la verde (↻)." } }
+            else -> {
+                val dy = g.lo[1] - want!!.lo[1]; val side = abs(g.lo[0] - want.lo[0]) + abs(g.lo[2] - want.lo[2])
+                en = (if (dy > 0) "$dy hole${if (dy > 1) "s" else ""} too high. " else if (dy < 0) "${-dy} hole${if (dy < -1) "s" else ""} too low. " else "") +
+                     (if (side > 0) "$side hole${if (side > 1) "s" else ""} off to the side. " else "") + "Pick Move and slide it onto the green one."
+                es = (if (dy > 0) "$dy agujero(s) muy arriba. " else if (dy < 0) "${-dy} agujero(s) muy abajo. " else "") +
+                     (if (side > 0) "$side agujero(s) a un lado. " else "") + "Elige Mover y deslízala sobre la verde."
+            }
+        }
+        a.diary("kit ${k.id} step ${kitStep + 1}: placed ${g.kind.label} at ${g.lo.joinToString(",")} size ${g.size.joinToString("x")}, not the manual's" + (want?.let { " (${it.kind.label} at ${it.lo.joinToString(",")} size ${it.size.joinToString("x")})" } ?: "") + " · it stays")
+        a.kitSays(en, es)
+    }
+    /** in a kit, one bolt per tap, and only the manual's bolts (a stray bolt could lock a hinge the model needs) */
+    private fun guidedBolt(hit: Hit) {
+        val k = geo() ?: return
+        val st = k.steps.getOrNull(kitStep)
+        if (st == null || st.bolts.isEmpty() || st.attach != null) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.kitSays("Not yet: first put in the green piece.", "Aún no: primero pon la pieza verde."); return }
+        if (st.onTray != pickedTray) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_BOLT); return }
+        val sn = snap()
+        val on = on(pickedTray)
+        // a manual bolt through the tapped hole goes in as the manual has it (so every kit bolt can be reached with a tap)
+        val missing = st.bolts.filter { w -> on.bolts.none { it.same(w) } }
+        fun near(w: Bolt, cx: Int, cy: Int, cz: Int) = (w.ax == cx && w.ay == cy && w.az == cz) || (w.bx == cx && w.by == cy && w.bz == cz)
+        val direct = missing.firstOrNull { near(it, hit.x, hit.y, hit.z) } ?: missing.firstOrNull { near(it, hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz) || near(it, hit.x - hit.nx, hit.y - hit.ny, hit.z - hit.nz) }
+        val b = if (direct != null) direct.also { on.bolts.add(it) } else on.boltAt(hit) ?: run { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_BOLT); return }
+        if (st.bolts.none { it.same(b) }) { on.bolts.remove(b); a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_BOLT); a.diary("kit ${k.id}: a bolt not in the manual, refused"); return }
+        undo.add(sn)
+        a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25)
+        val left = st.bolts.count { w -> on.bolts.none { it.same(w) } }
+        a.diary("kit ${k.id} step ${kitStep + 1}: bolt in · $left to go")
+        if (!kitCheck()) { rebuildBolts(); changed(); a.kitSays(if (left == 1) "One more glowing bolt." else "$left more glowing bolts.", if (left == 1) "Falta un perno que brilla." else "Faltan $left pernos que brillan.") }
+    }
+    /** ticks off every step the model now matches; true if at least one */
+    private fun kitCheck(): Boolean {
+        val k = geo() ?: return false
+        val from = kitStep
+        while (kitStep < k.steps.size) {
+            val st = k.steps[kitStep]
+            if (st.attach != null) break
+            val on = if (st.onTray) tray else build
+            val pieceOk = st.piece?.let { w -> on.pieces.any { it.id != Build.BASE_ID && samePiece(it, w) } } ?: true
+            if (!pieceOk || !st.bolts.all { w -> on.bolts.any { it.same(w) } }) break
+            kitStep++
+        }
+        if (kitStep == from) return false
+        a.diary("kit ${k.id} step $kitStep of ${k.steps.size}: matches the manual")
+        a.sound(Sfx.CLANK, 1.2f, 0.5f)
+        rebuildAll(); changed()
+        return true
+    }
+    /** 0.8.4 Erase tool: one piece comes off with its bolts; in a kit, only the player's extras (kit steps go back with Undo) */
+    private fun erase(x: Float, y: Float) {
+        val hit = pick(x, y) ?: return
+        val tr = pickedTray
+        if (hit.piece == Build.BASE_ID) return
+        val on = on(tr); val p = on.piece(hit.piece) ?: return
+        if (kit != null && kitGuided && isKitPiece(p, tr)) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.kitSays("That's a kit piece: Undo takes kit steps back.", "Es una pieza del kit: Deshacer regresa los pasos del kit."); return }
+        val sn = snap()
+        on.remove(p.id); undo.add(sn)
+        rebuildAll()
+        a.sound(Sfx.RATCHET, 0.7f, 0.7f); a.buzz(20)
+        a.diary("erased ${if (tr) "tray " else ""}${p.kind.label} #${p.id} and its bolts · Undo brings it back")
+        changed(); a.kitSays("Erased. Undo brings it back.", "Borrada. Deshacer la regresa.")
+    }
+
     /** the player put the kit's first piece at [g]: if it is the same piece, turned the same way, and the whole model fits there, the model follows */
-    private fun kitStartAt(g: Piece): Boolean {
+    private fun kitStartAt(g: Piece, sn: Act.Cleared = snap()): Boolean {
         val k = kit ?: return false
         val p0 = k.steps[0].piece ?: return false
         if (g.kind != p0.kind || !g.size.contentEquals(p0.size) || g.flip != p0.flip || (g.kind == Kind.WHEEL && g.axis != p0.axis)) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_SHAPE); return false }
@@ -681,7 +782,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (!k.fitsShifted(dx, dz)) { a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(GameActivity.KH_NO_ROOM_KIT); return false }
         setOff(dx, dz)
         if (!geo()!!.apply(build, tray, 1)) { setOff(0, 0); k.apply(build, tray, 0); return false }
-        kitStep = 1
+        kitStep = 1; undo.add(sn)
         a.sound(Sfx.CLANK, 0.9f, 0.9f); a.buzz(14)
         a.diary("kit ${k.id} step 1 of ${k.steps.size}: first piece on a hole of the player's choice, the model moved $dx,$dz")
         a.onKitOffset(k, dx, dz)
@@ -710,7 +811,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val moved = g.moved(off[0], off[1], off[2]).pieces[0]
             if (carryMode == CARRY_KIT_FIRST) {
                 carry = null; carryOff = null; carryMeshes = emptyList(); carryMode = CARRY_TRAY; carrySnap = null; a.onCarry(false)
-                if (!kitStartAt(moved)) restoreSnap(sn)
+                if (!kitStartAt(moved, sn)) restoreSnap(sn)
                 return
             }
             val ids = build.placeGroup(g, off[0], off[1], off[2]) ?: run { restoreSnap(sn); return }
@@ -719,7 +820,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             rebuildAll()
             a.sound(Sfx.CLANK, 0.9f, 0.9f); a.buzz(20)
             a.diary("moved ${moved.kind.label} to ${moved.lo.joinToString(",")} (now #${ids.values.first()}) · its bolts came out")
-            changed(); a.onCarry(false); a.onPieceMoved()
+            changed(); a.onCarry(false)
+            if (!(kit != null && kitGuided && kitCheck())) a.onPieceMoved()
             return
         }
         val off = carryOff ?: run { a.hint(GameActivity.H_NO_ROOM); return }
@@ -744,7 +846,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val k = kit
         if (k != null && kitGuided) {
             val last = undo.lastOrNull()
-            if (last is Act.Cleared) { undo.removeAt(undo.size - 1); kitStep = last.kitStep; setOff(last.dx, last.dz); geo()!!.apply(build, tray, kitStep) }
+            if (last is Act.Cleared) { undo.removeAt(undo.size - 1); kitStep = last.kitStep; setOff(last.dx, last.dz); build.load(last.buildSave); tray.load(last.traySave) }
             else if (kitStep > 0) { kitStep--; if (kitStep == 0) setOff(0, 0); geo()!!.apply(build, tray, kitStep) } else return@post
             a.onKitOffset(k, kitDx, kitDz)
             a.diary("undo in kit ${k.id}: back to step $kitStep of ${k.steps.size}")
@@ -839,8 +941,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         if (spots.none { c -> screenOf(c, m)?.let { hypot(it[0] - x, it[1] - y) < reach || hypot(it[0] - x2, it[1] - y2) < reach } == true }) {
             a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(if (att == null && st.piece == null) GameActivity.KH_BOLT else GameActivity.KH_GHOST); return
         }
+        val sn = snap()
         if (!k.apply(build, tray, kitStep + 1)) { a.diary("kit step ${kitStep + 1}: did not fit"); k.apply(build, tray, kitStep); return }
-        kitStep++
+        kitStep++; undo.add(sn)
         when {
             att != null -> { a.sound(Sfx.CLANK, 0.75f, 1f); a.buzz(30) }
             st.piece != null -> { a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - st.piece!!.cellCount.coerceAtMost(9)) / 9f, 0.9f); a.buzz(14) }
@@ -991,7 +1094,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val hit = planeHit(f, w / 2f, h * 0.5f) ?: planeHit(f, w / 2f, h * 0.5f, false)
             if (hit == null) { a.hint(GameActivity.H_SEARCH); return false }
             val p = hit.hitPose; val c = cam.pose
-            face(c.tx() - p.tx(), c.tz() - p.tz()); setTable(p.tx(), p.ty(), p.tz())
+            if (!faceKept) face(c.tx() - p.tx(), c.tz() - p.tz()); setTable(p.tx(), p.ty(), p.tz())
             a.hint(GameActivity.H_TAP_BASE); return true
         }
         tapAt = null
@@ -1021,17 +1124,21 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val made = runCatching { hit.createAnchor() }.getOrNull() ?: runCatching { session?.createAnchor(hit.hitPose) }.getOrNull() ?: return false
         anchor?.detach(); anchor = made
         val p = made.pose; val c = cam.pose
-        face(c.tx() - p.tx(), c.tz() - p.tz()); setTable(p.tx(), p.ty(), p.tz()); smoothOk = false
+        if (!faceKept) face(c.tx() - p.tx(), c.tz() - p.tz()); faceKept = true; setTable(p.tx(), p.ty(), p.tz()); smoothOk = false
         return true
     }
     /** Google AR nudges its anchor a few millimetres every frame: glide toward it instead of shaking (from PONGAR 0.3.0) */
-    private var smX = 0f; private var smY = 0f; private var smZ = 0f; private var smoothOk = false
+    private var smX = 0f; private var smY = 0f; private var smZ = 0f; private var smoothOk = false; private var jumpFrames = 0
+    /** 0.8.4: the base faces the player the first time it is put down; moving it later keeps the tray on the same side */
+    private var faceKept = false
     private fun steady(x: Float, y: Float, z: Float) {
         val dx = x - smX; val dy = y - smY; val dz = z - smZ
         val d = sqrt(dx * dx + dy * dy + dz * dz)
-        if (smoothOk && d > 0.04f) a.diary("Google AR moved the base %.1f cm at once (it corrected the table)".format(d * 100f))
-        if (!smoothOk || d > 0.04f) { smX = x; smY = y; smZ = z; smoothOk = true }
-        else { val k = 0.18f; smX += dx * k; smY += dy * k; smZ += dz * k }
+        // 0.8.4 (founder 12-01: "the base moves and flies away, it grows on its own"): hold still through Google AR's small
+        // corrections; accept a big one only when it keeps it for about a second
+        if (!smoothOk) { smX = x; smY = y; smZ = z; smoothOk = true; jumpFrames = 0 }
+        else if (d > 0.04f) { if (++jumpFrames >= 30) { a.diary("Google AR moved the base %.1f cm and kept it there (it corrected the table)".format(d * 100f)); smX = x; smY = y; smZ = z; jumpFrames = 0 } }
+        else { jumpFrames = 0; if (d > 0.006f) { val k = 0.05f; smX += dx * k; smY += dy * k; smZ += dz * k } }
         setTable(smX, smY, smZ)
     }
     private fun face(dx: Float, dz: Float) { val l = sqrt(dx * dx + dz * dz); if (l < 1e-4f) return; faceX = dx / l; faceZ = dz / l }
@@ -1371,6 +1478,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         /** where the tray sits, in model cells: left of the base with a 2-hole gap, a hole in from the front */
         const val TRAY_X = -12f; const val TRAY_Z = 1f
         const val CARRY_TRAY = 0; const val CARRY_PIECE = 1; const val CARRY_KIT_FIRST = 2
+        const val MODE_PIECE = 0; const val MODE_MOVE = 1; const val MODE_ERASE = 2
 
         const val MESH_VS = """
             attribute vec3 p; attribute vec3 n; attribute vec3 u;

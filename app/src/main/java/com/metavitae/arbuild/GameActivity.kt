@@ -87,6 +87,22 @@ class GameActivity : Activity() {
     private lateinit var partIcon: PartIcon
     private lateinit var whereIcon: WhereIcon
     private val toolBtns = ArrayList<Pair<Kind?, View>>()
+    private val modeBtns = ArrayList<Pair<Int, View>>()
+    private fun styleTools() {
+        val s = stage ?: return
+        for ((kk, bt) in toolBtns) styleChip(bt, s.mode == Stage.MODE_PIECE && kk == s.tool, kk == null)
+        for ((m, bt) in modeBtns) styleChip(bt, s.mode == m, false)
+    }
+    private fun pickMode(m: Int) {
+        val s = stage ?: return
+        s.mode = if (s.mode == m) Stage.MODE_PIECE else m
+        sfx.play(Sfx.TICK, 1.3f, 0.35f); styleTools(); updateTurn()
+        lastHint = -1
+        hintText(when (s.mode) {
+            Stage.MODE_MOVE -> T("Move: touch a piece and slide it to its new spot, then lift your finger. Its bolts come out.", "Mover: toca una pieza y deslízala a su nuevo lugar, luego suelta. Sus pernos salen.")
+            Stage.MODE_ERASE -> T("Erase: tap a piece to take it off, with its bolts. Undo brings it back.", "Borrar: toca una pieza para quitarla, con sus pernos. Deshacer la regresa.")
+            else -> null })
+    }
     private val ES = Locale.getDefault().language == "es"
     private fun T(en: String, es: String) = if (ES) es else en
     val density by lazy { resources.displayMetrics.density }
@@ -109,6 +125,7 @@ class GameActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        wipeIfAsked()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -276,19 +293,16 @@ class GameActivity : Activity() {
             }
         })
     }
-    // 0.8.3: a long press (finger still for 0.6 s) on a placed piece picks it up to move it
-    private var pressX = 0f; private var pressY = 0f
-    private val longPress = Runnable { stage?.touch(4, pressX, pressY) }
     private fun touch(e: MotionEvent) {
         val s = stage ?: return
         if (card.visibility == View.VISIBLE) return
         scaler.onTouchEvent(e)
-        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) { pinching = true; ui.removeCallbacks(longPress); s.touch(3, e.x, e.y) }
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) { pinching = true; s.touch(3, e.x, e.y) }
         if (pinching) { if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) pinching = false; return }
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { pressX = e.x; pressY = e.y; ui.removeCallbacks(longPress); ui.postDelayed(longPress, 600); s.touch(0, e.x, e.y) }
-            MotionEvent.ACTION_MOVE -> { if (Math.hypot((e.x - pressX).toDouble(), (e.y - pressY).toDouble()) > 12 * density) ui.removeCallbacks(longPress); s.touch(1, e.x, e.y) }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { ui.removeCallbacks(longPress); s.touch(2, e.x, e.y) }
+            MotionEvent.ACTION_DOWN -> s.touch(0, e.x, e.y)
+            MotionEvent.ACTION_MOVE -> s.touch(1, e.x, e.y)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> s.touch(2, e.x, e.y)
         }
     }
 
@@ -305,7 +319,15 @@ class GameActivity : Activity() {
             tile.addView(text(labelOf(k), 11f, Color.WHITE).apply { maxLines = 1; setPadding(0, dp(3), 0, 0) })
             toolBtns.add(k to tile); tools.addView(tile, LinearLayout.LayoutParams(dp(70), -2).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
-        stage?.let { s -> for ((kk, bt) in toolBtns) styleChip(bt, kk == s.tool, kk == null) }
+        // 0.8.4 (founder 12-01): Move and Erase, for pieces already placed
+        modeBtns.clear()
+        for ((m, icon, label) in listOf(Triple(Stage.MODE_MOVE, "✥", T("Move", "Mover")), Triple(Stage.MODE_ERASE, "✕", T("Erase", "Borrar")))) {
+            val tile = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(4), dp(5), dp(4), dp(5)); setOnClickListener { pickMode(m) } }
+            tile.addView(text(icon, 18f, Color.WHITE), LinearLayout.LayoutParams(-2, dp(26)))
+            tile.addView(text(label, 11f, Color.WHITE).apply { maxLines = 1; setPadding(0, dp(1), 0, 0) })
+            modeBtns.add(m to tile); tools.addView(tile, LinearLayout.LayoutParams(dp(70), -2).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        styleTools()
     }
     /** the pieces in the toolbox: new ones arrive as missions unlock them */
     private fun toolKinds(): List<Kind> {
@@ -317,7 +339,7 @@ class GameActivity : Activity() {
         val s = stage
         if (s != null && s.tool != null && s.tool !in toolKinds()) s.tool = Kind.BEAM
         fillTools()
-        s?.let { st -> st.trayOn = groupsLearned() || kit?.usesTray == true; for ((kk, bt) in toolBtns) styleChip(bt, kk == st.tool, kk == null) }
+        s?.let { st -> st.trayOn = groupsLearned() || kit?.usesTray == true }; styleTools()
         updateTurn()
     }
     private fun labelOf(k: Kind?) = when (k) {
@@ -329,11 +351,11 @@ class GameActivity : Activity() {
 
     private fun pickTool(k: Kind?) {
         val s = stage ?: return
-        s.tool = k
+        s.tool = k; s.mode = Stage.MODE_PIECE
         if (k != null && k.flatOnly && s.axis == Axis.Y) s.axis = Axis.X
         if ((k == Kind.WHEEL || k == Kind.AXLE) && s.axis == Axis.Y) s.axis = Axis.Z
         if (k == Kind.BRACKET && s.axis == Axis.Y) s.axis = Axis.X
-        for ((kk, bt) in toolBtns) { val on = kk == k; bt.isSelected = on; styleChip(bt, on, kk == null) }
+        styleTools()
         sfx.play(Sfx.TICK, 1.3f, 0.35f)
         updateTurn()
         guide(if (k == null) G_TOOLBOLT else if (k == Kind.BEAM) G_TOOL9 else -1)
@@ -552,7 +574,8 @@ class GameActivity : Activity() {
         row(T("Missions", "Misiones"), T("Mission ${mission.number} · ${mission.title}", "Misión ${mission.number} · ${mission.titleEs}")) { showMissions() }
         row(T("Kits", "Kits"), T("Build a known model, with a manual if you want", "Arma un modelo conocido, con manual si quieres")) { showKits() }
         if (arOn) row(T("Move base", "Mover base"), T("Put the base somewhere else", "Pon la base en otro lugar")) { card.visibility = View.GONE; stage?.moveBase() }
-        row(T("Help", "Ayuda"), T("How to build · start over", "Cómo construir · empezar de nuevo")) { showHelp() }
+        row(T("Help", "Ayuda"), T("How to build", "Cómo construir")) { showHelp() }
+        row(T("Start from the beginning", "Empezar desde el principio"), T("Erase all stars, kits and builds · lesson 1", "Borra estrellas, kits y construcciones · lección 1")) { confirmEraseAll() }
         card.addView(text(T("Close", "Cerrar"), 14f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0); setOnClickListener { card.visibility = View.GONE } })
         card.visibility = View.VISIBLE
     }
@@ -883,6 +906,8 @@ class GameActivity : Activity() {
     /** 0.8.3: where the player put the kit (its first piece), kept with the kit */
     fun onKitOffset(k: Kit, dx: Int, dz: Int) { prefs.edit().putInt("kitdx_${k.id}", dx).putInt("kitdz_${k.id}", dz).apply() }
     fun onMoveStarted() = runOnUiThread { lastHint = -1; hintText(T("Moving it: slide to the new spot and lift your finger. Its bolts come out; bolt it again there.", "Moviéndola: desliza al nuevo lugar y suelta. Sus pernos salen; atorníllala de nuevo ahí.")) }
+    /** 0.8.4: what the manual says about the player's own placing */
+    fun kitSays(en: String, es: String) = runOnUiThread { lastHint = -1; hintText(T(en, es)) }
     fun onPieceMoved() = runOnUiThread { lastHint = -1; hintText(T("Moved. Bolt it again · Undo puts it back.", "Movida. Atorníllala de nuevo · Deshacer la regresa.")) }
     fun onKitHint(code: Int) = runOnUiThread {
         val k = kit ?: return@runOnUiThread
@@ -898,7 +923,7 @@ class GameActivity : Activity() {
                 else T("Same piece as the green ghost, turned the same way.", "La misma pieza que el fantasma verde, girada igual.") }
             KH_ON_BASE -> T("This model starts on the base: put the first piece on a base hole.", "Este modelo empieza en la base: pon la primera pieza en un agujero de la base.")
             KH_NO_ROOM_KIT -> T("The whole model wouldn't fit on the base from there. Try a hole nearer the middle.", "El modelo completo no cabría en la base desde ahí. Prueba un agujero más al centro.")
-            KH_MOVE_FIRST -> T("In a kit only the first piece can move (right after you place it). Undo goes back a step.", "En un kit solo se mueve la primera pieza (justo después de ponerla). Deshacer regresa un paso.")
+            KH_MOVE_FIRST -> T("That's a kit piece: it stays (only the first one moves, right after you place it). Undo goes back a step.", "Es una pieza del kit: se queda (solo la primera se mueve, justo después de ponerla). Deshacer regresa un paso.")
             else -> T("Model built: press “${testLabel(k.test)}”.", "Modelo listo: presiona “${testLabel(k.test)}”.")
         })
     }
@@ -944,6 +969,29 @@ class GameActivity : Activity() {
         card.alpha = 0f; card.visibility = View.VISIBLE; card.animate().alpha(1f).setStartDelay(300).setDuration(300).start()
     }
 
+    /** 0.8.4 (founder 12-01: "the one that erases the whole run of challenges"): wipe the whole save, back to lesson 1 */
+    private fun confirmEraseAll() {
+        card.removeAllViews()
+        card.addView(text(T("Start from the beginning?", "¿Empezar desde el principio?"), 20f, Color.WHITE))
+        card.addView(text(T("This erases everything: your stars, kits and builds. You start at lesson 1 with the introduction. It can't be undone.", "Esto borra todo: tus estrellas, kits y construcciones. Empiezas en la lección 1 con la introducción. No se puede deshacer."), 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(16)) })
+        card.addView(button(T("Erase everything", "Borrar todo")) {
+            diary("ERASE ALL: the player chose to start from the beginning (a copy of the old save is kept in the app's files)")
+            getSharedPreferences("arbuild_wipe", MODE_PRIVATE).edit().putBoolean("wipe", true).commit()
+            startActivity(android.content.Intent(this, GameActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            finish()
+        })
+        card.addView(text(T("Keep my progress", "Conservar mi progreso"), 14f, Color.argb(200, 255, 255, 255)).apply { setPadding(0, dp(14), 0, dp(4)); setOnClickListener { card.visibility = View.GONE } })
+        card.visibility = View.VISIBLE
+    }
+    /** runs first thing on the restart after "Erase everything": the old save is copied aside, then cleared */
+    private fun wipeIfAsked() {
+        val w = getSharedPreferences("arbuild_wipe", MODE_PRIVATE)
+        if (!w.getBoolean("wipe", false)) return
+        runCatching { java.io.File(dataDir, "shared_prefs/arbuild.xml").copyTo(java.io.File(getExternalFilesDir(null), "save-before-erase-${System.currentTimeMillis()}.xml"), true) }
+        prefs.edit().clear().commit()
+        w.edit().clear().commit()
+        diary("ERASE ALL done: a fresh start at lesson 1")
+    }
     private fun showHelp() {
         card.removeAllViews()
         card.addView(text(T("AR Build", "AR Build"), 22f, Color.WHITE).apply { letterSpacing = 0.08f })
@@ -953,7 +1001,8 @@ class GameActivity : Activity() {
         else lines += T("Drag empty space to walk around the workbench.", "Arrastra el espacio vacío para rodear el banco de trabajo.")
         lines += T("Pinch with two fingers to look closer. Keep the phone back a little: up close the camera loses the table.", "Pellizca con dos dedos para ver de cerca. Mantén el teléfono un poco lejos: muy cerca la cámara pierde la mesa.")
         lines += T("Pick a piece, touch a hole and slide to where it should end: a see-through piece follows your finger. A beam is as long as your slide; slide back past the start and it grows the other way too, so the hole you touched can be in its middle. Lift to fix it. Wheels and brackets: just tap, ↻ turns them.", "Elige una pieza, toca un agujero y desliza hasta donde debe terminar: una pieza transparente sigue tu dedo. Una viga mide lo que deslizas; si regresas más allá del inicio crece también hacia el otro lado, así el agujero que tocaste puede quedar en medio. Suelta para fijarla. Ruedas y escuadras: solo toca, ↻ las gira.")
-        lines += T("Hold a placed piece still for a moment to pick it up, then slide it to a new spot. Its bolts come out. In a kit, put the first piece on any hole: the whole model follows it.", "Mantén el dedo quieto sobre una pieza para levantarla y deslízala a otro lugar. Sus pernos salen. En un kit, pon la primera pieza en cualquier agujero: todo el modelo la sigue.")
+        lines += T("Move (✥): touch a placed piece and slide it somewhere else; its bolts come out. Erase (✕): tap a piece to take it off. Undo brings things back.", "Mover (✥): toca una pieza y deslízala a otro lugar; sus pernos salen. Borrar (✕): toca una pieza para quitarla. Deshacer regresa las cosas.")
+        lines += T("In a kit you place every piece and bolt yourself, one at a time. The green one shows the manual's next step: when yours matches, the step ticks off. Put the first piece on any hole and the whole model follows it.", "En un kit pones cada pieza y cada perno tú mismo, uno por uno. La verde muestra el siguiente paso: cuando la tuya coincide, el paso se marca. Pon la primera pieza en cualquier agujero y todo el modelo la sigue.")
         lines += T("↺ Reset clears this build (your stars stay). Undo brings it back.", "↺ Reiniciar borra esta construcción (tus estrellas se quedan). Deshacer la regresa.")
         lines += T("Bolt: tap where two pieces meet. One bolt is a pivot (they can turn); a second bolt in another hole locks them. Unbolted pieces just rest.", "Perno: toca donde se juntan dos piezas. Un perno es un pivote (pueden girar); un segundo perno en otro agujero las fija. Sin perno solo se apoyan.")
         lines += T("Shake test: real physics shakes the table. Did it stand?", "Prueba de sacudida: física real sacude la mesa. ¿Se mantuvo?")
@@ -968,7 +1017,7 @@ class GameActivity : Activity() {
         card.addView(text(ladder.joinToString("  ›  ") { (r, n) -> if (Mission.ALL.any { it.rung == r && unlocked(it) }) n else "🔒$n" }, 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(14)) })
         card.addView(button(T("Build", "Construir")) { card.visibility = View.GONE; prefs.edit().putBoolean("seen_help", true).apply() })
         card.addView(text(T("Introduction", "Introducción"), 13f, BRASS).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { showIntro(0) } })
-        card.addView(text(T("Start over", "Empezar de nuevo"), 13f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; kit?.let { k -> if (stage?.kitGuided == false) prefs.edit().remove("kitman_${k.id}").apply() }; stage?.startOver() } })
+        card.addView(text(T("Start from the beginning (erase everything)", "Empezar desde el principio (borrar todo)"), 13f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { confirmEraseAll() } })
         card.visibility = View.VISIBLE
     }
 
