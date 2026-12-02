@@ -278,6 +278,34 @@ class Build(val baseKind: Kind = Kind.BASE) {
         return cands.firstOrNull { fits(it) && rests(it) }
     }
 
+    /**
+     * 0.8.1, pin and slide (founder 12-01: "how do I choose the hole in the plates?"): a plate lying along [axis] that
+     * always covers the pinned cell [pin]; of its 15 places around the pin, the one nearest the wanted lowest corner
+     * ([wx], [wz], in cells) that fits and rests.
+     */
+    fun plateAround(pin: IntArray, axis: Axis, wx: Float, wz: Float): Piece? {
+        if (axis == Axis.Y) return null
+        val probe = Piece(-1, Kind.PLATE, 0, 0, 0, axis)
+        val sx = probe.size[0]; val sz = probe.size[2]
+        val c = ArrayList<Piece>()
+        for (i in 0 until sx) for (k in 0 until sz) c.add(Piece(-1, Kind.PLATE, pin[0] - i, pin[1], pin[2] - k, axis))
+        c.sortBy { (it.x - wx) * (it.x - wx) + (it.z - wz) * (it.z - wz) }
+        return c.firstOrNull { fits(it) && rests(it) }
+    }
+
+    /**
+     * 0.8.1 (founder 12-01): a wheel whose hub sits exactly on the chosen cell [c], so its hub bolt lines up. When that has
+     * no room and the hole was on top of something ([onTop]), the wheel stands on the hole instead (its bottom on it).
+     */
+    fun wheelAt(c: IntArray, axis: Axis, onTop: Boolean): Piece? {
+        val probe = Piece(-1, Kind.WHEEL, 0, 0, 0, axis)
+        val hub = Piece(-1, Kind.WHEEL, c[0] - probe.size[0] / 2, c[1] - probe.size[1] / 2, c[2] - probe.size[2] / 2, axis)
+        if (fits(hub) && rests(hub)) return hub
+        if (!onTop) return null
+        val stand = Piece(-1, Kind.WHEEL, c[0] - probe.size[0] / 2, c[1], c[2] - probe.size[2] / 2, axis)
+        return if (fits(stand) && rests(stand)) stand else null
+    }
+
     /** put in a ready-made piece (a kit step) under the next id; false when it does not fit */
     fun placePiece(t: Piece): Piece? {
         val p = Piece(nextId, t.kind, t.x, t.y, t.z, t.axis, t.flip, t.end?.copyOf())

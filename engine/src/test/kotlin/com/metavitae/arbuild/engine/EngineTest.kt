@@ -367,4 +367,25 @@ class EngineTest {
         assertTrue(Kit.LADDER.needs.containsAll(listOf(Kind.BEAM, Kind.PLATE)))
         assertTrue(Kind.WHEEL in Kit.WAGON.needs && Kind.BRACKET in Kit.TOOLBOX.needs && Kind.AXLE in Kit.SKATEBOARD.needs && Kind.BRACE in Kit.BENCH.needs)
     }
+
+    // ------------------------------------------------------------ 0.8.1: the hole you touch is the hole that matters
+
+    @Test fun platesAndWheelsOnTheChosenHole() {
+        val b = Build()
+        val pin = intArrayOf(6, 1, 6)
+        // centred on the pin, then slid so the pin sits at a corner, then turned front-back
+        assertEquals(listOf(4, 1, 5), b.plateAround(pin, Axis.X, 4f, 5f)!!.lo.toList())
+        val corner = b.plateAround(pin, Axis.X, 6f, 6f)!!; assertEquals(listOf(6, 1, 6), corner.lo.toList()); assertTrue(corner.contains(6, 1, 6))
+        val turned = b.plateAround(pin, Axis.Z, 2f, 2f)!!; assertTrue(turned.contains(6, 1, 6)); assertEquals(Axis.Z, turned.axis)
+        // near the edge it stays on the base and still covers the pin
+        val edge = b.plateAround(intArrayOf(0, 1, 0), Axis.X, -3f, -3f)!!; assertEquals(listOf(0, 1, 0), edge.lo.toList())
+        // a wheel against a beam's side: hub on the chosen cell, so its hub bolt goes straight into the beam
+        val post = b.placeBeam(3, 1, 8, Axis.Y, 5)!!
+        val w = b.wheelAt(intArrayOf(3, 3, 9), Axis.Z, onTop = false)!!
+        assertEquals(listOf(3, 3, 9), w.hub().toList())
+        b.placePiece(w)!!.let { pw -> val bo = b.wheelBolt(pw); assertNotNull(bo); assertEquals(post.id, bo!!.b) }
+        // on the base: no room for the hub on the hole, so it stands on it
+        val st = b.wheelAt(intArrayOf(9, 1, 2), Axis.Z, onTop = true)!!; assertEquals(1, st.lo[1])
+        assertNull(Build().wheelAt(intArrayOf(9, 1, 2), Axis.Z, onTop = false))
+    }
 }

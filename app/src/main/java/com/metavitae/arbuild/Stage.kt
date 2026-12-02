@@ -366,7 +366,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
                     braceA = null; dragA = null; dragDir = null; dragFar = 0; dragBack = 0
                     val hit = pick(x, y)
                     downOnBuild = hit != null
-                    if (hit != null && tool?.dragged == true) { dragA = hit; dragTray = pickedTray; ghost = null; ghostMesh = null; hover = -1 }
+                    if (hit != null && tool?.dragged == true) { dragA = hit; dragTray = pickedTray; ghost = null; ghostMesh = null; hover = -1; if (tool == Kind.PLATE) dragTo(x, y) }
                     else if (hit != null) preview(hit) else clearPreview()
                 }
                 1 -> {
@@ -413,12 +413,22 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             return
         }
         val ax = if ((k.flatOnly || k == Kind.WHEEL || k == Kind.BRACKET || k == Kind.AXLE) && axis == Axis.Y) (if (k == Kind.WHEEL || k == Kind.AXLE) Axis.Z else Axis.X) else axis
+        if (k == Kind.WHEEL) {
+            // 0.8.1: the hub goes on the chosen hole; touched on a side, the wheel lies flat against it (its hub bolt goes straight in)
+            val c = intArrayOf(hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz)
+            val wax = if (hit.nx != 0) Axis.X else if (hit.nz != 0) Axis.Z else ax
+            val w = b.wheelAt(c, wax, onTop = hit.ny > 0)
+            if (w == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; pinMesh = null; return }
+            val same = ghostTray == pickedTray && (ghost?.let { it.kind == Kind.WHEEL && it.lo.contentEquals(w.lo) && it.axis == w.axis } ?: false)
+            if (!same) { ghost = w; ghostTray = pickedTray; ghostMesh = pieceMesh(w); setPin(c); a.sound(Sfx.TICK, 1.6f, 0.08f); pinInfo(w, c) }
+            return
+        }
         val p = b.proposal(k, ax, hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz, if (k == Kind.BRACKET) flip else 0)
         if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
         val same = ghostTray == pickedTray && (ghost?.let { it.x == p.x && it.y == p.y && it.z == p.z && it.axis == p.axis && it.kind == p.kind && it.flip == p.flip } ?: false)
         if (!same) { ghost = p; ghostTray = pickedTray; ghostMesh = pieceMesh(p); a.sound(Sfx.TICK, 1.6f, 0.08f) }
     }
-    private fun clearPreview() { ghost = null; ghostMesh = null; hover = -1 }
+    private fun clearPreview() { ghost = null; ghostMesh = null; hover = -1; pinMesh = null }
 
     // ---------------------------------------------------------------- 0.8.0: hole to hole (founder 12-01)
     /** where a sliding piece starts: the hole the finger went down on */
@@ -443,6 +453,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val s = intArrayOf(h.x + h.nx, h.y + h.ny, h.z + h.nz)
         val p0 = screenOf(floatArrayOf(s[0] + 0.5f, s[1] + 0.5f, s[2] + 0.5f), m) ?: return
         val fx = x - p0[0]; val fy = y - p0[1]; val fl = hypot(fx, fy)
+        if (k == Kind.PLATE) { plateAround(b, m, s, p0, fx, fy, fl); return }
         val locked = dragDir
         if (k == Kind.BEAM && locked != null) { beamThrough(b, m, s, p0, locked, fx, fy); return }
         if (fl < 14f * a.density) { if (ghost != null) { ghost = null; ghostMesh = null }; return }
@@ -458,14 +469,14 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val score = perp / fl
             if (score < bestScore) { bestScore = score; best = d; bestT = t }
         }
-        val d = best ?: run { ghost = null; ghostMesh = null; return }
+        val d = best ?: run { ghost = null; ghostMesh = null; pinMesh = null; return }
         // a beam keeps its line once the slide is a hole and a half long: from then on it can also grow back through the start
         if (k == Kind.BEAM && bestT >= 1.5f) { dragDir = d; dragFar = 0; dragBack = 0; beamThrough(b, m, s, p0, d, fx, fy); return }
         var len = (Math.round(bestT) + 1).coerceIn(Build.BEAM_MIN, Build.BEAM_MAX)
         var p = b.dragProposal(k, s, d, len)
         if (k == Kind.BEAM) while (p == null && len > Build.BEAM_MIN) { len--; p = b.dragProposal(k, s, d, len) }
         if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
-        showDragGhost(k, p)
+        showDragGhost(k, p, s)
     }
     /** a beam on its chosen line: far side held at its farthest, the other side follows the finger past the start */
     private fun beamThrough(b: Build, m: FloatArray, s: IntArray, p0: FloatArray, d: IntArray, fx: Float, fy: Float) {
@@ -482,14 +493,62 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         while (p == null && back > 0) { back--; p = propose() }      // blocked behind: stop short there
         while (p == null && far > 1) { far--; p = propose() }        // blocked ahead: the same
         if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
-        showDragGhost(Kind.BEAM, p)
+        showDragGhost(Kind.BEAM, p, s)
     }
-    private fun showDragGhost(k: Kind, pp: Piece) {
+    /** 0.8.1 pin and slide: the plate always covers the touched hole and follows the finger around it; slide mostly the other way and it turns */
+    private fun plateAround(b: Build, m: FloatArray, s: IntArray, p0: FloatArray, fx: Float, fy: Float, fl: Float) {
+        val px = screenOf(floatArrayOf(s[0] + 1.5f, s[1] + 0.5f, s[2] + 0.5f), m) ?: return
+        val pz = screenOf(floatArrayOf(s[0] + 0.5f, s[1] + 0.5f, s[2] + 1.5f), m) ?: return
+        val ax = px[0] - p0[0]; val ay = px[1] - p0[1]; val bx = pz[0] - p0[0]; val by = pz[1] - p0[1]
+        val det = ax * by - ay * bx
+        var ox = 0f; var oz = 0f
+        if (fl >= 14f * a.density && abs(det) > 1f) { ox = (fx * by - fy * bx) / det; oz = (ax * fy - ay * fx) / det }
+        val axis = when { fl < 14f * a.density -> if (this.axis == Axis.Z) Axis.Z else Axis.X; abs(ox) >= abs(oz) -> Axis.X; else -> Axis.Z }
+        val probe = Piece(-1, Kind.PLATE, 0, 0, 0, axis)
+        val p = b.plateAround(s, axis, s[0] + ox - (probe.size[0] - 1) / 2f, s[2] + oz - (probe.size[2] - 1) / 2f)
+        if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
+        showDragGhost(Kind.PLATE, p, s)
+    }
+    private fun showDragGhost(k: Kind, pp: Piece, pin: IntArray) {
         val same = ghostTray == dragTray && (ghost?.let { g -> g.kind == pp.kind && g.lo.contentEquals(pp.lo) && g.size.contentEquals(pp.size) } ?: false)
         if (!same) {
-            ghost = pp; ghostTray = dragTray; ghostMesh = pieceMesh(pp)
+            ghost = pp; ghostTray = dragTray; ghostMesh = pieceMesh(pp); setPin(pin)
             a.sound(Sfx.TICK, 1.2f + 0.08f * pp.cellCount.coerceAtMost(12), 0.08f)
-            if (k == Kind.BEAM) a.onBeamLength(pp.cellCount)
+            pinInfo(pp, pin)
+        }
+    }
+
+    // ---------------------------------------------------------------- 0.8.1: the chosen hole, marked (founder 12-01: "see which hole is on top of the one we choose")
+    /** a brass post through the chosen hole, drawn over the see-through piece so it always shows */
+    private var pinMesh: FloatBuffer? = null
+    private fun setPin(c: IntArray?) {
+        pinMesh = c?.let { val o = ArrayList<Float>(); box(o, it[0] + 0.3f, it[1] - 0.25f, it[2] + 0.3f, it[0] + 0.7f, it[1] + 1.25f, it[2] + 0.7f, BooleanArray(6)); buf(o.toFloatArray()) }
+    }
+    /** which of the piece's holes sits on the chosen one, in words */
+    private fun pinInfo(p: Piece, c: IntArray) {
+        when (p.kind) {
+            Kind.BEAM -> {
+                val n = p.cellCount; val i = (0..2).sumOf { c[it] - p.lo[it] } + 1
+                val end = i == 1 || i == n
+                a.pinHint("Beam · $n holes · your hole: " + (if (end) "the end" else "#$i"), "Viga · $n agujeros · tu agujero: " + (if (end) "la punta" else "#$i"))
+            }
+            Kind.PLATE -> {
+                val along = if (p.axis == Axis.X) 0 else 2; val across = 2 - along
+                val i = c[along] - p.lo[along]; val j = c[across] - p.lo[across]
+                val (en, es) = when {
+                    (i == 0 || i == 4) && (j == 0 || j == 2) -> "corner" to "esquina"
+                    i == 2 && j == 1 -> "centre" to "centro"
+                    j == 1 -> "middle of the short side" to "centro del lado corto"
+                    else -> "hole ${i + 1} of 5 on the long side" to "agujero ${i + 1} de 5 del lado largo"
+                }
+                a.pinHint("Plate · your hole: $en", "Placa · tu agujero: $es")
+            }
+            Kind.WHEEL -> {
+                val hub = p.hub()
+                if (hub.contentEquals(c)) a.pinHint("Wheel · your hole: the hub (it bolts there)", "Rueda · tu agujero: el centro (se atornilla ahí)")
+                else a.pinHint("Wheel · it stands on your hole · the hub is above", "Rueda · se para en tu agujero · el centro queda arriba")
+            }
+            else -> {}
         }
     }
 
@@ -952,6 +1011,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA); GLES20.glDepthMask(false)
         if (!placing) goalMesh?.let { drawMesh(it, buildM, if (goalMet) GOAL_OK else GOAL, 0.45f, 0.3f) }
         ghostMesh?.let { gm -> ghost?.let { drawMesh(gm, if (ghostTray) trayM else buildM, GHOST, 0.5f, 0.4f) } }
+        pinMesh?.let { pmh -> if (ghost != null) { GLES20.glDisable(GLES20.GL_DEPTH_TEST); drawMesh(pmh, if (ghostTray) trayM else buildM, PIN, 0.95f, 0.7f); GLES20.glEnable(GLES20.GL_DEPTH_TEST) } }
         // a group being carried over the model
         for (cm in carryMeshes) drawMesh(cm, buildM, GHOST, 0.55f, 0.45f)
         // a kit's next step: its piece (and bolts) breathing see-through where they go
@@ -1192,6 +1252,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val BOLT = floatArrayOf(0.78f, 0.62f, 0.30f)
         val TABLE = floatArrayOf(0.30f, 0.24f, 0.19f)
         val GHOST = floatArrayOf(0.45f, 0.95f, 0.65f)
+        val PIN = floatArrayOf(1.0f, 0.78f, 0.30f)   // 0.8.1: the chosen hole's marker, bright brass
         val GOAL = floatArrayOf(1.0f, 0.80f, 0.30f)
         val GOAL_OK = floatArrayOf(0.40f, 1.0f, 0.55f)
         val WATER = floatArrayOf(0.16f, 0.42f, 0.78f)

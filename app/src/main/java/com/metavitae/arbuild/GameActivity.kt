@@ -326,7 +326,8 @@ class GameActivity : Activity() {
         if (k == null) hintText(T("Tap where two pieces meet to bolt them. One bolt lets them turn; two lock them. Loose pieces glow orange.", "Toca donde se juntan dos piezas. Un perno las deja girar; dos las fijan. Las sueltas brillan naranja."))
         else if (k == Kind.BRACKET) hintText(T("A bracket fits in a corner. Bolt each arm twice and the corner can't bend.", "La escuadra va en una esquina. Atornilla cada brazo dos veces y la esquina no se dobla."))
         else if (k == Kind.BEAM && kit == null) hintText(T("Touch a hole and slide to where the beam should end. Slide back past your start and it sticks out the other side too: the hole you touched ends up in the middle.", "Toca un agujero y desliza hasta donde debe terminar la viga. Si regresas más allá del inicio, sale también del otro lado: el agujero que tocaste queda en medio."))
-        else if (k == Kind.PLATE && kit == null) hintText(T("Touch a hole and slide the way the plate should lie.", "Toca un agujero y desliza hacia donde debe quedar la placa."))
+        else if (k == Kind.PLATE && kit == null) hintText(T("Touch a hole: the plate covers it (the brass mark). Slide to move the plate around that hole; slide the other way to turn it.", "Toca un agujero: la placa lo cubre (la marca dorada). Desliza para mover la placa alrededor de ese agujero; desliza hacia el otro lado para girarla."))
+        else if (k == Kind.WHEEL && kit == null) hintText(T("Tap a hole: the wheel's hub goes there. On the side of a beam it lies flat against it, ready to bolt.", "Toca un agujero: el centro de la rueda va ahí. En el costado de una viga queda pegada a ella, lista para atornillar."))
         else if (k == Kind.AXLE && kit == null) hintText(T("An axle lies flat: touch a hole and slide the way it should run. Put a wheel down first, then the axle against its middle. Bolt each wheel on (a collar fixes it), then bolt the frame to the axle: it turns in the holes.", "El eje va acostado: toca un agujero y desliza hacia donde debe ir. Pon primero una rueda y luego el eje contra su centro. Atornilla cada rueda (un collarín la fija) y luego el marco al eje: gira en los agujeros."))
         else if (k == Kind.BRACE) hintText(T("Touch one corner of a frame and slide to the opposite corner. The brace bolts on at both ends.", "Toca una esquina de un marco y desliza hasta la esquina opuesta. El tirante se atornilla en ambos extremos."))
         else hint(H_NONE)
@@ -397,6 +398,8 @@ class GameActivity : Activity() {
     fun onBasePlaced() = runOnUiThread { guide(G_BASE); lastHint = H_NONE; hintText(T("Touch a hole on the base and slide: the piece runs from there to where you lift your finger.", "Toca un agujero de la base y desliza: la pieza va de ahí hasta donde sueltes.")) }
     /** while sliding a beam: its length as it grows */
     fun onBeamLength(n: Int) = runOnUiThread { lastHint = -1; hintText(T("Beam · $n holes", "Viga · $n agujeros")) }
+    /** 0.8.1: which of the piece's holes sits on the chosen hole (the brass marker shows it too) */
+    fun pinHint(en: String, es: String) = runOnUiThread { lastHint = -1; hintText(T(en, es)) }
     fun onReset() = runOnUiThread { lastHint = -1; hintText(T("Cleared. Undo brings it back.", "Borrado. Deshacer lo regresa.")) }
 
     fun onBuildChanged(m: Mission, save: String, pieces: Int, bolts: Int, loose: Int, pivots: Int, deck: Int, missing: String?, missingEs: String?) {
