@@ -645,6 +645,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             val last = undo.lastOrNull()
             if (last is Act.Cleared) { undo.removeAt(undo.size - 1); kitStep = last.kitStep; k.apply(build, tray, kitStep) }
             else if (kitStep > 0) { kitStep--; k.apply(build, tray, kitStep) } else return@post
+            a.diary("undo in kit ${k.id}: back to step $kitStep of ${k.steps.size}")
             rebuildAll(); a.sound(Sfx.TICK, 0.9f, 0.5f); changed(); return@post
         }
         when (val u = undo.removeLastOrNull() ?: return@post) {
@@ -653,7 +654,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             is Act.Attached -> { for (id in u.ids) build.remove(id); tray.load(u.traySave); rebuildAll() }   // the group goes back on the tray
             is Act.Cleared -> { build.load(u.buildSave); tray.load(u.traySave); rebuildAll(); a.diary("undo: the reset build is back (${build.pieces.size - 1} pieces)") }
         }
-        a.sound(Sfx.TICK, 0.9f, 0.5f); changed()
+        a.sound(Sfx.TICK, 0.9f, 0.5f); changed(); a.diary("undo · ${build.pieces.size - 1} pieces")
     }
     /** 0.8.0, the ↺ button (founder 12-01: "a reset button for each build"): this build only, stars stay; Undo brings it back */
     fun resetBuild() = post {
