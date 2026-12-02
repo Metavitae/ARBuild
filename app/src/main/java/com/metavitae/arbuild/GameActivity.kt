@@ -69,16 +69,21 @@ class GameActivity : Activity() {
     private lateinit var tools: LinearLayout
     private lateinit var turnBtn: TextView
     private lateinit var testBtn: TextView
-    private lateinit var moveBtn: TextView
     private lateinit var liftBtn: TextView
-    private lateinit var manualBtn: TextView
+    private lateinit var copyBtn: TextView
+    /** 0.7.0: the bar under the floating manual page (‹ page › · guide · ✕) */
+    private lateinit var pageBar: LinearLayout
+    private lateinit var pageLabel: TextView
+    private lateinit var pageGuide: TextView
+    /** the manual page standing beside the model (-1 = closed) */
+    private var manualPage = -1
     // the kit's picture step card (muse: IKEA manuals): big step number, the part drawn with its count, where it goes
     private lateinit var stepCard: LinearLayout
     private lateinit var stepNum: TextView
     private lateinit var stepCount: TextView
     private lateinit var partIcon: PartIcon
     private lateinit var whereIcon: WhereIcon
-    private val toolBtns = ArrayList<Pair<Kind?, TextView>>()
+    private val toolBtns = ArrayList<Pair<Kind?, View>>()
     private val ES = Locale.getDefault().language == "es"
     private fun T(en: String, es: String) = if (ES) es else en
     val density by lazy { resources.displayMetrics.density }
@@ -135,59 +140,71 @@ class GameActivity : Activity() {
         }
         root.addView(glv, FrameLayout.LayoutParams(-1, -1))
 
-        // ---- top: the mission
+        // ---- top (0.7.0, founder 12-01 "unclutter"): one slim bar, ≡ opens the menu (missions, kits, manual, move base, help)
         val top = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = round(INK, Color.argb(90, 150, 190, 230), 18)
-            setOnClickListener { showMissions() }
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), dp(6), dp(14), dp(6))
+            background = round(INK, Color.argb(90, 150, 190, 230), 26)
+            setOnClickListener { showMenu() }
         }
-        missionTitle = text("", 15f, Color.WHITE).apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD }
-        missionLine = text("", 13f, Color.argb(220, 255, 255, 255)).apply { gravity = Gravity.START }
-        top.addView(missionTitle); top.addView(missionLine)
-        stepCard = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0); visibility = View.GONE }
-        stepNum = text("", 30f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-        stepCount = text("", 20f, BRASS).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(dp(14), 0, dp(4), 0) }
+        val menuIcon = text("≡", 22f, Color.WHITE).apply { background = round(Color.argb(40, 150, 190, 230), Color.argb(110, 150, 190, 230), 40); setOnClickListener { showMenu() } }
+        top.addView(menuIcon, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        missionTitle = text("", 14f, Color.WHITE).apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        missionLine = text("", 12f, Color.argb(200, 255, 255, 255)).apply { gravity = Gravity.START; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        col.addView(missionTitle); col.addView(missionLine)
+        stepCard = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, 0); visibility = View.GONE }
+        stepNum = text("", 26f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        stepCount = text("", 18f, BRASS).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(dp(12), 0, dp(4), 0) }
         partIcon = PartIcon(); whereIcon = WhereIcon()
         stepCard.addView(stepNum, LinearLayout.LayoutParams(-2, -2))
         stepCard.addView(stepCount, LinearLayout.LayoutParams(-2, -2))
-        stepCard.addView(partIcon, LinearLayout.LayoutParams(dp(92), dp(40)))
+        stepCard.addView(partIcon, LinearLayout.LayoutParams(dp(84), dp(34)))
         stepCard.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        stepCard.addView(whereIcon, LinearLayout.LayoutParams(dp(76), dp(40)))
-        top.addView(stepCard, LinearLayout.LayoutParams(-1, -2))
-        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(12), dp(14), dp(64), 0) })
-        val help = text("?", 18f, Color.WHITE).apply { background = round(INK, Color.argb(90, 150, 190, 230), 40); setOnClickListener { showHelp() } }
-        root.addView(help, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(20), dp(12), 0) })
-        moveBtn = text(T("Move base", "Mover base"), 12f, Color.WHITE).apply {
-            setPadding(dp(12), dp(7), dp(12), dp(7)); background = round(INK, Color.argb(90, 150, 190, 230), 30)
-            visibility = if (arOn) View.VISIBLE else View.GONE; setOnClickListener { sfx.play(Sfx.TICK, 1.2f, 0.4f); stage?.moveBase() }
-        }
-        root.addView(moveBtn, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(72), dp(12), 0) })
-        // 0.6.2: a kit's manual, only when the player asks for it (founder Nov 30)
-        manualBtn = text(T("Manual", "Manual"), 13f, Color.WHITE).apply {
-            setPadding(dp(14), dp(8), dp(14), dp(8)); background = round(Color.argb(90, 232, 182, 90), BRASS, 30); visibility = View.GONE
-            setOnClickListener { sfx.play(Sfx.TICK, 1.2f, 0.4f); kit?.let { showManual(it, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) } }
-        }
-        root.addView(manualBtn, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(if (arOn) 116 else 72), dp(12), 0) })
+        stepCard.addView(whereIcon, LinearLayout.LayoutParams(dp(68), dp(34)))
+        col.addView(stepCard, LinearLayout.LayoutParams(-1, -2))
+        top.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(12), dp(14), dp(12), 0) })
 
         // ---- bottom: tools
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(10)); background = round(INK, Color.argb(60, 150, 190, 230), 22) }
-        tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // 0.7.0: the pieces as one strip of pictures that scrolls sideways (Bolt first, always in reach)
+        tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
+        val strip = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; isFillViewport = true; isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(28))
+            addView(tools, FrameLayout.LayoutParams(-2, -2))
+        }
         fillTools()
-        bottom.addView(tools, LinearLayout.LayoutParams(-1, -2))
+        bottom.addView(strip, LinearLayout.LayoutParams(-1, -2))
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
         turnBtn = chip("") { turn() }
         val undoBtn = chip(T("Undo", "Deshacer")) { stage?.doUndo() }
         testBtn = chip(T("Shake test", "Prueba de sacudida"), main = true) { if (!physicsOk) hintText(T("Physics could not start on this phone", "La física no pudo iniciar en este teléfono")) else stage?.startTest() }
         // 0.6.1: lift the group built on the side tray (shown when the tray has pieces); while carrying it says "Put back"
         liftBtn = chip(T("Lift group", "Levantar grupo")) { if (stage?.carrying == true) stage?.putBack() else stage?.lift() }.apply { visibility = View.GONE }
-        for (v in listOf(turnBtn, undoBtn, liftBtn, testBtn)) row2.addView(v, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) })
-        bottom.addView(row2)
+        // 0.7.0: carry a copy of the tray's group; the group stays on the tray for the next one (founder 12-01)
+        copyBtn = chip(T("Copy group", "Copiar grupo")) { stage?.lift(copy = true) }.apply { visibility = View.GONE }
+        for (v in listOf(turnBtn, undoBtn, liftBtn, copyBtn, testBtn)) { v.setPadding(dp(11), dp(9), dp(11), dp(9)); v.textSize = 13f; v.maxLines = 1; row2.addView(v, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), 0, dp(3), 0) }) }
+        bottom.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(row2, FrameLayout.LayoutParams(-2, -2)) })
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(8), 0, dp(8), dp(12)) })
 
         hintView = text("", 14f, Color.WHITE).apply {
             setPadding(dp(16), dp(9), dp(16), dp(9)); background = round(Color.argb(170, 12, 15, 22), Color.argb(90, 232, 182, 90), 40); visibility = View.GONE
         }
-        root.addView(hintView, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(if (toolBtns.size > 6) 200 else 150) })
+        root.addView(hintView, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(158) })
+
+        // 0.7.0: under the manual page standing in the room: turn pages, switch guide, close
+        pageBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = round(INK, BRASS, 30); visibility = View.GONE
+        }
+        pageBar.addView(chip("‹") { onPageSwipe(-1) })
+        pageLabel = text("", 13f, Color.WHITE).apply { setPadding(dp(10), 0, dp(10), 0) }
+        pageBar.addView(pageLabel)
+        pageBar.addView(chip("›") { onPageSwipe(1) })
+        pageGuide = text("", 12f, BRASS).apply { setPadding(dp(12), dp(8), dp(8), dp(8)); setOnClickListener { kit?.let { k -> val g = stage?.kitGuided == true; closeManual(); setGuided(k, !g) } } }
+        pageBar.addView(pageGuide)
+        pageBar.addView(chip("✕") { closeManual() })
+        root.addView(pageBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(158) })
 
         card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(22), dp(24), dp(20))
@@ -250,22 +267,16 @@ class GameActivity : Activity() {
     /** the piece buttons, all equal width so they always fit; new pieces appear as missions unlock them */
     private fun fillTools() {
         tools.removeAllViews(); toolBtns.clear()
-        val kit = (toolKinds().map { it to labelOf(it) } + (null to labelOf(null))).toMutableList()
-        // up to 6 in one row; more go in two even rows, so every button stays big enough for a thumb
-        val perRow = if (kit.size > 6) (kit.size + 1) / 2 else kit.size
-        var row: LinearLayout? = null
-        for ((i, pair) in kit.withIndex()) {
-            val (k, label) = pair
-            if (i % perRow == 0) row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }.also { r ->
-                tools.addView(r, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = dp(5) })
+        for (k in listOf<Kind?>(null) + toolKinds()) {
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(4), dp(7), dp(4), dp(5))
+                setOnClickListener { pickTool(k) }
             }
-            val bt = chip(label) { pickTool(k) }
-            bt.setPadding(dp(3), dp(10), dp(3), dp(10)); bt.textSize = if (perRow > 5) 12f else 13f; bt.maxLines = 2
-            toolBtns.add(k to bt); row!!.addView(bt, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+            tile.addView(PartIcon().apply { show(if (k == null) ICON_BOLT else ICON_PIECE, k) }, LinearLayout.LayoutParams(dp(58), dp(24)))
+            tile.addView(text(labelOf(k), 11f, Color.WHITE).apply { maxLines = 1; setPadding(0, dp(3), 0, 0) })
+            toolBtns.add(k to tile); tools.addView(tile, LinearLayout.LayoutParams(dp(70), -2).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
         stage?.let { s -> for ((kk, bt) in toolBtns) styleChip(bt, kk == s.tool, kk == null) }
-        // the hint floats just above the tools, which grow a row when the kit gets big
-        if (::hintView.isInitialized) (hintView.layoutParams as FrameLayout.LayoutParams).bottomMargin = dp(if (kit.size > 6) 200 else 150)
     }
     /** the pieces in the toolbox: new ones arrive as missions unlock them */
     private fun toolKinds(): List<Kind> {
@@ -389,10 +400,14 @@ class GameActivity : Activity() {
     /** after every change: keep the mission's tray, and show "Lift group" when there is something on it */
     fun onTrayState(m: Mission?, save: String, has: Boolean, carrying: Boolean) {
         if (m != null) prefs.edit().putString("tray_${m.id}", save).apply()
-        runOnUiThread { liftBtn.visibility = if ((kit == null || stage?.kitGuided == false) && (has || carrying)) View.VISIBLE else View.GONE }
+        runOnUiThread {
+            liftBtn.visibility = if ((kit == null || stage?.kitGuided == false) && (has || carrying)) View.VISIBLE else View.GONE
+            copyBtn.visibility = if (kit == null && has && !carrying) View.VISIBLE else View.GONE
+        }
     }
     fun onCarry(c: Boolean) = runOnUiThread {
         liftBtn.text = if (c) T("Put back", "Regresar") else T("Lift group", "Levantar grupo")
+        if (c) copyBtn.visibility = View.GONE
         turnBtn.text = if (c) T("↻ Turn group", "↻ Girar grupo") else turnBtn.text
         turnBtn.alpha = 1f
         if (c) hintText(T("Slide over the model: the group follows your finger. Lift your finger to set it down, then bolt it on.", "Desliza sobre el modelo: el grupo sigue tu dedo. Suelta para dejarlo y luego atorníllalo."))
@@ -466,6 +481,30 @@ class GameActivity : Activity() {
     }
 
     /** the mission list: tap one to go there (each mission keeps its own build) */
+    /** 0.7.0: everything that used to sit on the screen, in one place (founder 12-01: "start uncluttering") */
+    private fun showMenu() {
+        sfx.play(Sfx.TICK, 1.2f, 0.35f)
+        card.removeAllViews()
+        fun row(title: String, sub: String, go: () -> Unit) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = round(Color.argb(40, 150, 190, 230), Color.argb(90, 150, 190, 230), 14)
+                setOnClickListener { sfx.play(Sfx.TICK, 1.3f, 0.35f); go() }
+            }
+            r.addView(text(title, 16f, Color.WHITE).apply { gravity = Gravity.START })
+            r.addView(text(sub, 12f, Color.argb(190, 255, 255, 255)).apply { gravity = Gravity.START; setPadding(0, dp(2), 0, 0) })
+            card.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        val k = kit
+        if (k != null) row(T("Manual", "Manual"), T("The pages stand beside your model", "Las páginas aparecen junto a tu modelo")) {
+            card.visibility = View.GONE; showManual(k, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) }
+        row(T("Missions", "Misiones"), T("Mission ${mission.number} · ${mission.title}", "Misión ${mission.number} · ${mission.titleEs}")) { showMissions() }
+        row(T("Kits", "Kits"), T("Build a known model, with a manual if you want", "Arma un modelo conocido, con manual si quieres")) { showKits() }
+        if (arOn) row(T("Move base", "Mover base"), T("Put the base somewhere else", "Pon la base en otro lugar")) { card.visibility = View.GONE; stage?.moveBase() }
+        row(T("Help", "Ayuda"), T("How to build · start over", "Cómo construir · empezar de nuevo")) { showHelp() }
+        card.addView(text(T("Close", "Cerrar"), 14f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0); setOnClickListener { card.visibility = View.GONE } })
+        card.visibility = View.VISIBLE
+    }
     private fun showMissions() {
         card.removeAllViews()
         card.addView(text(T("Missions", "Misiones"), 22f, Color.WHITE))
@@ -547,7 +586,6 @@ class GameActivity : Activity() {
         val guided = prefs.getBoolean("kitguided_${k.id}", false)
         stage?.enterKit(k, guided, prefs.getInt("kitstep_${k.id}", 0), prefs.getString("kitfree_${k.id}", null), prefs.getString("kittray_${k.id}", null))
         testBtn.text = testLabel(k.test)
-        manualBtn.visibility = View.VISIBLE
         // a fresh free build starts from the picture of the model and its parts
         if (!guided && prefs.getString("kitfree_${k.id}", null).let { it == null || it.isEmpty() }) ui.post { showModelCard(k) }
     }
@@ -613,20 +651,24 @@ class GameActivity : Activity() {
         card.addView(partsList(k))
         card.addView(text(T("Build it your way, anywhere on the base. The test scores how alike it is and whether it holds. The manual is there if you need it.", "Ármalo a tu manera, en cualquier parte de la base. La prueba puntúa cuánto se parece y si aguanta. El manual está si lo necesitas."), 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(12)) })
         card.addView(button(T("Build it", "Armarlo")) { card.visibility = View.GONE })
-        card.addView(text(T("Manual", "Manual"), 14f, BRASS).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { showManual(k, 0) } })
+        card.addView(text(T("Manual", "Manual"), 14f, BRASS).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; showManual(k, 0) } })
         card.visibility = View.VISIBLE
     }
+    /** 0.7.0: the manual is a page standing in the room beside the model, turning to face you (founder 12-01) */
     private fun showManual(k: Kit, page: Int) {
         val guided = stage?.kitGuided == true
         val n = k.steps.size
         val pg = page.coerceIn(0, n)
         if (pg >= 1 && !guided && !prefs.getBoolean("kitman_${k.id}", false)) { prefs.edit().putBoolean("kitman_${k.id}", true).apply(); diary("kit ${k.id}: manual opened") }
-        card.removeAllViews()
-        card.addView(text(T("Manual · ${k.title}", "Manual · ${k.titleEs}"), 15f, BRASS))
+        if (manualPage < 0) diary("kit ${k.id}: manual page shown beside the model")
+        manualPage = pg
+        card.visibility = View.GONE
+        val pgv = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(18), dp(16), dp(18), dp(14)) }
+        pgv.addView(text(T("Manual · ${k.title}", "Manual · ${k.titleEs}"), 14f, BRASS))
         if (pg == 0) {
-            card.addView(text(T("Parts", "Piezas"), 22f, Color.WHITE).apply { setPadding(0, dp(6), 0, dp(4)) })
-            card.addView(partsList(k))
-            card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(8) })
+            pgv.addView(text(T("Parts", "Piezas"), 20f, Color.WHITE).apply { setPadding(0, dp(6), 0, dp(4)) })
+            pgv.addView(partsList(k), LinearLayout.LayoutParams(-1, -2))
+            pgv.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(8) })
         } else {
             val st = k.steps[pg - 1]
             val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -635,18 +677,34 @@ class GameActivity : Activity() {
             head.addView(PartIcon().apply { show(if (st.attach != null) ICON_GROUP else if (st.piece == null) ICON_BOLT else ICON_PIECE, st.piece?.kind) }, LinearLayout.LayoutParams(dp(80), dp(36)))
             head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
             head.addView(WhereIcon().apply { show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL) }, LinearLayout.LayoutParams(dp(66), dp(36)))
-            card.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-            card.addView(IsoPicture().apply { scene = manualScene(k, pg - 1) }, LinearLayout.LayoutParams(-1, dp(230)).apply { topMargin = dp(4) })
+            pgv.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            pgv.addView(IsoPicture().apply { scene = manualScene(k, pg - 1) }, LinearLayout.LayoutParams(-1, dp(230)).apply { topMargin = dp(4) })
         }
-        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        nav.addView(chip("‹") { if (pg > 0) { sfx.play(Sfx.TICK, 1.1f, 0.3f); showManual(k, pg - 1) } }.apply { alpha = if (pg > 0) 1f else 0.3f })
-        nav.addView(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 13f, Color.argb(200, 255, 255, 255)), LinearLayout.LayoutParams(0, -2, 1f))
-        nav.addView(chip("›") { if (pg < n) { sfx.play(Sfx.TICK, 1.3f, 0.3f); showManual(k, pg + 1) } }.apply { alpha = if (pg < n) 1f else 0.3f })
-        card.addView(nav, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(10) })
-        card.addView(button(T("Close", "Cerrar")) { card.visibility = View.GONE })
-        card.addView(text(if (guided) T("Build on my own (scored)", "Armarlo por mi cuenta (con puntos)") else T("Guide me on the base", "Guíame sobre la base"), 13f, BRASS).apply {
-            setPadding(0, dp(14), 0, 0); setOnClickListener { setGuided(k, !guided) } })
-        card.visibility = View.VISIBLE
+        pgv.addView(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 12f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(6), 0, 0) })
+        // draw the page into a picture for the 3D view
+        val wpx = dp(300)
+        pgv.measure(View.MeasureSpec.makeMeasureSpec(wpx, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        pgv.layout(0, 0, wpx, pgv.measuredHeight)
+        val bmp = android.graphics.Bitmap.createBitmap(wpx, pgv.measuredHeight, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = Canvas(bmp)
+        round(Color.argb(235, 16, 19, 27), BRASS, 22).apply { setBounds(0, 0, wpx, pgv.measuredHeight); draw(cv) }
+        pgv.draw(cv)
+        stage?.showPage(bmp)
+        pageLabel.text = if (pg == 0) T("parts", "piezas") else "$pg / $n"
+        pageGuide.text = if (guided) T("On my own", "Por mi cuenta") else T("Guide me", "Guíame")
+        pageBar.visibility = View.VISIBLE; hintView.visibility = View.GONE
+    }
+    private fun closeManual() {
+        if (manualPage < 0) return
+        manualPage = -1; stage?.hidePage(); pageBar.visibility = View.GONE
+    }
+    /** from the page itself (swipe or tap) or the bar's arrows: turn a page */
+    fun onPageSwipe(dir: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { runOnUiThread { onPageSwipe(dir) }; return }
+        val k = kit ?: return; if (manualPage < 0) return
+        val to = manualPage + dir
+        if (to < 0 || to > k.steps.size) { sfx.play(Sfx.TICK, 0.7f, 0.2f); return }
+        sfx.play(Sfx.TICK, if (dir > 0) 1.3f else 1.1f, 0.3f); showManual(k, to)
     }
     /** best result of a kit: stars text and a short line, or null */
     private fun bestLine(k: Kit): Pair<String, String>? {
@@ -695,7 +753,7 @@ class GameActivity : Activity() {
         if (kit == null) return
         kit = null; prefs.edit().remove("kit").apply()
         kitPulse?.cancel(); kitPulse = null; kitPulsed = null; toolBtns.forEach { it.second.scaleX = 1f; it.second.scaleY = 1f }; testBtn.scaleX = 1f; testBtn.scaleY = 1f
-        manualBtn.visibility = View.GONE
+        closeManual()
         stepCard.visibility = View.GONE; missionLine.visibility = View.VISIBLE
     }
     private var kitPulse: android.animation.ValueAnimator? = null
@@ -722,6 +780,7 @@ class GameActivity : Activity() {
                 whereIcon.show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL)
             }
             testBtn.text = testLabel(k.test)
+            if (manualPage >= 0 && stage?.kitGuided == true && st != null && manualPage != step + 1) showManual(k, step + 1)
             // the tool this step needs breathes (stops once it is picked); a group to set down needs no tool
             val want = if (st == null) testBtn else if (st.attach != null) null else toolBtns.firstOrNull { it.first == (st.piece?.kind) }?.second
             if (want !== kitPulsed) {
@@ -777,8 +836,8 @@ class GameActivity : Activity() {
         lines += T("Pick a piece, touch the build: a see-through piece follows your finger. Lift to fix it. ↻ turns it.", "Elige una pieza y toca la construcción: una pieza transparente sigue tu dedo. Suelta para fijarla. ↻ la gira.")
         lines += T("Bolt: tap where two pieces meet. One bolt is a pivot (they can turn); a second bolt in another hole locks them. Unbolted pieces just rest.", "Perno: toca donde se juntan dos piezas. Un perno es un pivote (pueden girar); un segundo perno en otro agujero las fija. Sin perno solo se apoyan.")
         lines += T("Shake test: real physics shakes the table. Did it stand?", "Prueba de sacudida: física real sacude la mesa. ¿Se mantuvo?")
-        lines += T("Side tray (left of the base): build a group there, then “Lift group”, slide it over the model, let go, and bolt it on. ↻ turns it.", "Bandeja (a la izquierda de la base): arma un grupo ahí, luego “Levantar grupo”, deslízalo sobre el modelo, suelta y atorníllalo. ↻ lo gira.")
-        lines += T("Kits (tap the mission at the top): build a known model step by step. Pick the piece that breathes, tap the green ghost.", "Kits (toca la misión arriba): arma un modelo conocido paso a paso. Elige la pieza que late y toca el fantasma verde.")
+        lines += T("Side tray (left of the base): build a group there, then “Lift group”, slide it over the model, let go, and bolt it on. ↻ turns it. “Copy group” carries a copy and keeps the group on the tray, for twin parts.", "Bandeja (a la izquierda de la base): arma un grupo ahí, luego “Levantar grupo”, deslízalo sobre el modelo, suelta y atorníllalo. ↻ lo gira. “Copiar grupo” lleva una copia y deja el grupo en la bandeja, para piezas gemelas.")
+        lines += T("Kits (≡ menu): build a known model step by step. Pick the piece that breathes, tap the green ghost.", "Kits (menú ≡): arma un modelo conocido paso a paso. Elige la pieza que late y toca el fantasma verde.")
         if (unlocked(Mission.DRAWBRIDGE)) lines += T("Bracket: an L for corners; two bolts on each arm lock a right angle. Brace: slide from one frame corner to the opposite one; a square folds, a triangle can't.", "Escuadra: una L para esquinas; dos pernos en cada brazo fijan un ángulo recto. Tirante: desliza de una esquina del marco a la opuesta; un cuadrado se dobla, un triángulo no.")
         if (unlocked(Mission.RAMP)) lines += T("Axle: a rod lying flat. A wheel bolted on its end is fixed by a collar (they turn together); bolted to the frame, it turns in the holes.", "Eje: una varilla acostada. Una rueda atornillada en su punta queda fija con un collarín (giran juntos); atornillado al marco, gira en los agujeros.")
         for (l in lines) card.addView(text("• $l", 14f, Color.argb(225, 255, 255, 255)).apply { gravity = Gravity.START; setPadding(0, dp(8), 0, 0) })
@@ -853,7 +912,7 @@ class GameActivity : Activity() {
         background = if (main) round(Color.argb(90, 232, 182, 90), BRASS, 40) else round(Color.argb(40, 150, 190, 230), Color.argb(110, 150, 190, 230), 40)
         setOnClickListener { go() }
     }
-    private fun styleChip(t: TextView, on: Boolean, bolt: Boolean) {
+    private fun styleChip(t: View, on: Boolean, bolt: Boolean) {
         val c = if (bolt) BRASS else STEEL
         t.background = if (on) round(Color.argb(150, Color.red(c), Color.green(c), Color.blue(c)), c, 40) else round(Color.argb(40, 150, 190, 230), Color.argb(110, 150, 190, 230), 40)
     }

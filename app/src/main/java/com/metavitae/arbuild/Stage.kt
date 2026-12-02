@@ -159,10 +159,100 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     fun pauseAr() { runCatching { session?.pause() } }
     fun closeAr() { runCatching { session?.close() }; session = null }
 
+    // ---------------------------------------------------------------- 0.7.0: the manual as a page standing beside the model (founder 12-01)
+    /** the page picture (kept so it can be uploaded again if the GL surface is rebuilt) */
+    private var pageBmp: android.graphics.Bitmap? = null
+    private var pageNew = false
+    private var pageTex = 0; private var pageProg = 0; private var pageAspect = 1.3f
+    @Volatile var pageOn = false; private set
+    /** the page faces the camera; its facing is smoothed so it turns, not jitters */
+    private var pageDX = 0f; private var pageDZ = 1f; private var pageSide = 1f
+    private val pageVerts = buf(FloatArray(20)); private val pageScr = FloatArray(8); private var pageScrOk = false
+    private var pageDrag = false; private var pageDownX = 0f; private var pageDownY = 0f
+    fun showPage(b: android.graphics.Bitmap) = post { pageBmp = b; pageNew = true; if (!pageOn) pageScrOk = false; pageOn = true }
+    fun hidePage() = post { pageOn = false; pageScrOk = false; pageDrag = false }
+    private fun inPage(x: Float, y: Float): Boolean {
+        if (!pageOn || !pageScrOk) return false
+        var pos = 0; var neg = 0
+        for (i in 0 until 4) {
+            val ax = pageScr[i * 2]; val ay = pageScr[i * 2 + 1]; val bx = pageScr[(i * 2 + 2) % 8]; val by = pageScr[(i * 2 + 3) % 8]
+            val c = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+            if (c > 0) pos++ else neg++
+        }
+        return pos == 4 || neg == 4
+    }
+    private fun drawPage() {
+        if (!pageOn) return
+        val b = pageBmp ?: return
+        if (pageTex == 0) { val t = IntArray(1); GLES20.glGenTextures(1, t, 0); pageTex = t[0]; pageNew = true }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, pageTex)
+        if (pageNew) {
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0)
+            pageAspect = b.height / b.width.toFloat(); pageNew = false
+        }
+        // the camera, seen from the table
+        Matrix.invertM(inv, 0, tableM, 0)
+        v4[0] = eye[0]; v4[1] = eye[1]; v4[2] = eye[2]; v4[3] = 1f
+        Matrix.multiplyMV(r4, 0, inv, 0, v4, 0)
+        var dx = r4[0]; var dz = r4[2]; val l = hypot(dx, dz); if (l < 1e-3f) return
+        dx /= l; dz /= l
+        if (!pageScrOk && pageDX == 0f && pageDZ == 1f) { pageDX = dx; pageDZ = dz }
+        pageDX += (dx - pageDX) * 0.12f; pageDZ += (dz - pageDZ) * 0.12f
+        val pl = hypot(pageDX, pageDZ); if (pl < 1e-3f) return
+        val fx = pageDX / pl; val fz = pageDZ / pl
+        val rx = fz; val rz = -fx                       // the camera's right, along the table
+        val u = Build.HOLE_M
+        val pw = 0.15f; val ph = pw * pageAspect
+        val off = Build.N * u / 2f + 0.035f + pw / 2f
+        // stand on the side away from the tray (switching sides only when clearly better, so it doesn't hop)
+        val tcx = (-Build.N / 2f + TRAY_X + 5f) * u; val tcz = (-Build.N / 2f + TRAY_Z + 5f) * u
+        fun d2(sd: Float) = (sd * rx * off - tcx).let { it * it } + (sd * rz * off - tcz).let { it * it }
+        if (d2(-pageSide) > d2(pageSide) + 0.004f) pageSide = -pageSide
+        val cx = pageSide * rx * off; val cz = pageSide * rz * off; val cy = 0.03f + ph / 2f
+        val hw = pw / 2f; val hh = ph / 2f
+        // top-left, top-right, bottom-right, bottom-left (seen from the camera)
+        val corners = floatArrayOf(
+            cx - rx * hw, cy + hh, cz - rz * hw,  cx + rx * hw, cy + hh, cz + rz * hw,
+            cx + rx * hw, cy - hh, cz + rz * hw,  cx - rx * hw, cy - hh, cz - rz * hw)
+        val uv = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+        pageVerts.position(0)
+        for (i in 0 until 4) { pageVerts.put(corners[i * 3]); pageVerts.put(corners[i * 3 + 1]); pageVerts.put(corners[i * 3 + 2]); pageVerts.put(uv[i * 2]); pageVerts.put(uv[i * 2 + 1]) }
+        Matrix.multiplyMM(tmp, 0, vp, 0, tableM, 0)
+        var ok = true
+        for (i in 0 until 4) {
+            v4[0] = corners[i * 3]; v4[1] = corners[i * 3 + 1]; v4[2] = corners[i * 3 + 2]; v4[3] = 1f
+            Matrix.multiplyMV(r4, 0, tmp, 0, v4, 0)
+            if (r4[3] <= 1e-4f) { ok = false; break }
+            pageScr[i * 2] = (r4[0] / r4[3] + 1f) / 2f * w; pageScr[i * 2 + 1] = (1f - r4[1] / r4[3]) / 2f * h
+        }
+        pageScrOk = ok
+        GLES20.glUseProgram(pageProg)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(pageProg, "uMVP"), 1, false, tmp, 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(pageProg, "s"), 0)
+        val ap = GLES20.glGetAttribLocation(pageProg, "p"); val at = GLES20.glGetAttribLocation(pageProg, "t")
+        pageVerts.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, 20, pageVerts); GLES20.glEnableVertexAttribArray(ap)
+        pageVerts.position(3); GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 20, pageVerts); GLES20.glEnableVertexAttribArray(at)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false)
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_FAN, 0, 4)
+        GLES20.glDisableVertexAttribArray(at)
+        pageVerts.position(0)
+        GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
     // ---------------------------------------------------------------- GL setup
     override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
         GLES20.glClearColor(0.075f, 0.085f, 0.11f, 1f)
         meshProg = program(MESH_VS, MESH_FS)
+        locs.clear()
+        pageProg = program("attribute vec3 p; attribute vec2 t; uniform mat4 uMVP; varying vec2 v; void main(){ v=t; gl_Position=uMVP*vec4(p,1.0); }",
+            "precision mediump float; varying vec2 v; uniform sampler2D s; void main(){ gl_FragColor=texture2D(s,v); }")
+        pageTex = 0; pageNew = true
         if (arOn) {
             val t = IntArray(1); GLES20.glGenTextures(1, t, 0); camTex = t[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
@@ -192,6 +282,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         handleTouches()
         if (phase == Phase.PLACING) { drawScene(placing = true); drainTouches(); return }
         drawScene(placing = false)
+        drawPage()
     }
     private fun drainTouches() { while (true) { val t = touches.poll() ?: break; if (t[0] == 2f) tapAt = floatArrayOf(t[1], t[2]) } }
     private val ndcZ = buf(FloatArray(8))
@@ -230,6 +321,20 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         while (true) {
             val t = touches.poll() ?: break
             val kind = t[0].toInt(); val x = t[1]; val y = t[2]
+            // 0.7.0: the manual page takes its own touches: swipe to turn pages, a tap turns to the next one
+            if (pageDrag || (kind == 0 && phase == Phase.BUILD && inPage(x, y))) {
+                when (kind) {
+                    0 -> { pageDrag = true; pageDownX = x; pageDownY = y }
+                    2 -> {
+                        pageDrag = false
+                        val dx = x - pageDownX
+                        if (abs(dx) > 40f * a.density) a.onPageSwipe(if (dx < 0) 1 else -1)
+                        else if (hypot(dx, y - pageDownY) < 30f * a.density) a.onPageSwipe(1)
+                    }
+                    3 -> pageDrag = false
+                }
+                continue
+            }
             if (kind == 3) { clearPreview(); braceA = null; downOnBuild = false; continue }   // a pinch began: drop what the finger was doing
             if (phase != Phase.BUILD || sim != null) { if (kind == 2) tapAt = floatArrayOf(x, y); if (!arOn) orbit(kind, x, y); continue }
             if (kit != null && kitGuided) {
@@ -344,11 +449,12 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     }
 
     // ---------------------------------------------------------------- groups: lift off the tray, set onto the model
-    fun lift() = post {
+    /** [copy] = 0.7.0: carry a copy and leave the group on the tray, to set down as many as needed (founder 12-01) */
+    fun lift(copy: Boolean = false) = post {
         if (kit != null || phase != Phase.BUILD || sim != null || tray.pieces.size < 2) return@post
-        carry = tray.group(); carryOff = null; carryMeshes = emptyList(); carryCell = null; clearPreview()
-        a.sound(Sfx.RATCHET, 1.3f, 0.5f)
-        a.diary("lifted a group off the tray: ${carry!!.pieces.size} pieces, ${carry!!.bolts.size} bolts")
+        carry = tray.group(); carryCopy = copy; carryOff = null; carryMeshes = emptyList(); carryCell = null; clearPreview()
+        a.sound(Sfx.RATCHET, if (copy) 1.5f else 1.3f, 0.5f)
+        a.diary("${if (copy) "copied" else "lifted"} a group off the tray: ${carry!!.pieces.size} pieces, ${carry!!.bolts.size} bolts")
         a.onCarry(true)
     }
     fun putBack() = post { if (carry == null) return@post; carry = null; carryOff = null; carryMeshes = emptyList(); a.sound(Sfx.TICK, 0.9f, 0.4f); a.onCarry(false) }
@@ -359,6 +465,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.sound(Sfx.TICK, 1.0f, 0.4f)
     }
     val carrying get() = carry != null
+    private var carryCopy = false
     /** the finger over the model: the group goes where one of its bottom cells covers the cell in front of the touched face */
     private fun carryAim(x: Float, y: Float): Boolean {
         val hit = pickModel(x, y) ?: return false
@@ -377,7 +484,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val off = carryOff ?: run { a.hint(GameActivity.H_NO_ROOM); return }
         val snap = tray.save()
         val ids = build.placeGroup(g, off[0], off[1], off[2]) ?: return
-        tray.reset(); carry = null; carryOff = null; carryMeshes = emptyList()
+        if (!carryCopy) tray.reset()
+        carry = null; carryOff = null; carryMeshes = emptyList()
         undo.add(Act.Attached(ids.values.toList(), snap))
         rebuildAll()
         a.sound(Sfx.CLANK, 0.75f, 1f); a.buzz(30)
@@ -729,12 +837,12 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         }
         // the side tray and what is on it (hidden while its group is carried)
         if (!placing) for (p in tray.pieces) {
-            if (carry != null && p.id != Build.BASE_ID) continue
+            if (carry != null && !carryCopy && p.id != Build.BASE_ID) continue
             val m = trayMeshes[p.id] ?: continue
             val loose = tool == null && kit == null && p.id != Build.BASE_ID && tray.boltCount(p.id) == 0
             drawMesh(m, trayM, colourOf(p.kind), 1f, when { p.id == hover && hoverTray -> 0.9f; loose -> 0.45f; else -> 0f })
         }
-        if (!placing && carry == null) trayBoltMesh?.let { drawMesh(it, trayM, BOLT, 1f, 0f) }
+        if (!placing && (carry == null || carryCopy)) trayBoltMesh?.let { drawMesh(it, trayM, BOLT, 1f, 0f) }
         if (testing) {
             for ((id, mesh) in boltParts) { s!!.pieceMatrix(id, pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(mesh, modelM, BOLT, 1f, 0f) }
             loadMesh?.let { s!!.loadMatrix(pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(it, modelM, IRON, 1f, 0f) }
