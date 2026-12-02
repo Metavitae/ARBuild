@@ -10,17 +10,27 @@ package com.metavitae.arbuild.engine
  * 0.6.1 (founder: groups first, then join them; muses Lego for building, IKEA for manuals): steps can happen on the
  * side tray ([onTray]), and an [attach] step lifts the tray's group onto the model, moved by (dx, dy, dz).
  */
-class KitStep(val piece: Piece?, val bolts: List<Bolt>, val onTray: Boolean = false, val attach: IntArray? = null)
+class KitStep(val piece: Piece?, val bolts: List<Bolt>, val onTray: Boolean = false, val attach: IntArray? = null, val copy: Boolean = false)
 
-enum class KitSet(val title: String, val titleEs: String) { LANDMARKS("Landmarks", "Monumentos"), MOVERS("Moving art", "Arte en movimiento") }
+enum class KitSet(val title: String, val titleEs: String) {
+    CHALLENGE("Before each challenge", "Antes de cada reto"), LANDMARKS("Landmarks", "Monumentos"), MOVERS("Moving art", "Arte en movimiento")
+}
 
+/**
+ * 0.8.0 (founder 12-01: "kits as tutorials for each challenge… a kit will teach by building something relatable to the
+ * actual challenge"): every mission has a kit ([forMission]) built first, step by step with the manual. It is not the
+ * mission's answer: it teaches the skill the mission needs, and its new pieces join the toolbox once it is done.
+ */
 class Kit(
     val id: String, val set: KitSet,
     val title: String, val titleEs: String,
     val inspired: String, val inspiredEs: String,
     val lesson: String, val lessonEs: String,
     val test: TestKind, val steps: List<KitStep>,
+    val forMission: String? = null,
 ) {
+    /** it builds on the side tray: doing it teaches groups (Lift group, Copy group) */
+    val usesTray get() = steps.any { it.onTray }
     /** every kind of piece the model uses (the kit opens once all of them are in the player's toolbox) */
     val needs: Set<Kind> = steps.mapNotNull { it.piece?.kind }.toSet()
     val pieceCount get() = steps.count { it.piece != null }
@@ -32,7 +42,7 @@ class Kit(
         return true
     }
     private fun applyStep(b: Build, tray: Build, st: KitStep): Boolean {
-        st.attach?.let { d -> b.placeGroup(tray.group(), d[0], d[1], d[2]) ?: return false; tray.reset(); return true }
+        st.attach?.let { d -> b.placeGroup(tray.group(), d[0], d[1], d[2]) ?: return false; if (!st.copy) tray.reset(); return true }
         val on = if (st.onTray) tray else b
         st.piece?.let { if (on.placePiece(it) == null) return false }
         on.bolts.addAll(st.bolts); return true
@@ -47,8 +57,106 @@ class Kit(
         val SKYSCRAPER by lazy { skyscraper() }
         val LATTICE by lazy { lattice() }
         val TOY_CAR by lazy { toyCar() }
-        val ALL by lazy { listOf(SKYSCRAPER, LATTICE, TOY_CAR) }
+        val LADDER by lazy { ladder() }
+        val BENCH by lazy { bench() }
+        val WAGON by lazy { wagon() }
+        val TOOLBOX by lazy { toolbox() }
+        val SKATEBOARD by lazy { skateboard() }
+        /** one kit before each challenge, in mission order */
+        val CHALLENGE by lazy { listOf(LADDER, BENCH, WAGON, TOOLBOX, SKATEBOARD) }
+        val ALL by lazy { CHALLENGE + listOf(SKYSCRAPER, LATTICE, TOY_CAR) }
         fun byId(id: String?) = ALL.firstOrNull { it.id == id }
+        fun forMission(m: Mission) = CHALLENGE.firstOrNull { it.forMission == m.id }
+
+        // ------------------------------------------------------------ 0.8.0: the challenge kits
+
+        /** before the Lookout tower: a step ladder. Two rails, rungs, a shelf on top. Teaches beams, bolts that lock, the plate. */
+        private fun ladder() = Maker().run {
+            val r1 = p(Kind.BEAM9, Axis.Y, 4, 1, 5); bolt(r1, base)
+            val r2 = p(Kind.BEAM9, Axis.Y, 8, 1, 5); bolt(r2, base)
+            val low = p(Kind.BEAM5, Axis.X, 4, 1, 6); bolt(low, base, r1, r2)
+            val mid = p(Kind.BEAM5, Axis.X, 4, 4, 6); bolt(mid, r1, r2)
+            val high = p(Kind.BEAM5, Axis.X, 4, 7, 6); bolt(high, r1, r2)
+            val shelf = p(Kind.PLATE, Axis.X, 4, 10, 4); bolt(shelf, r1, r2)
+            Kit("ladder", KitSet.CHALLENGE, "Step ladder", "Escalera de tijera",
+                "Before the Lookout tower", "Antes de la Torre mirador",
+                "A rung bolted low to the base and to both rails locks the frame: two bolts in different places can't turn. A plate on top makes a deck, like the lookout's.",
+                "Un peldaño atornillado abajo a la base y a los dos rieles fija el marco: dos pernos en distintos lugares no giran. Una placa arriba hace una plataforma, como la del mirador.",
+                TestKind.SHAKE, steps.toList(), forMission = "lookout")
+        }
+
+        /** before the River bridge: a park bench. Twin leg frames built on the tray (one copied), a seat spanning them. Teaches groups and the brace. */
+        private fun bench() = Maker().run {
+            val l1 = pt(Kind.BEAM5, Axis.Y, 2, 1, 2); boltT(l1, tbase)
+            val l2 = pt(Kind.BEAM5, Axis.Y, 2, 1, 6); boltT(l2, tbase)
+            val bar = pt(Kind.BEAM5, Axis.Z, 2, 6, 2); boltT(bar, l1, l2)
+            braceT(thit(2, 1, 2, 1, 0, 0), thit(2, 6, 6, 1, 0, 0))
+            val a = attach(0, 0, 1, copy = true)
+            bolt(b.piece(a[l1.id]!!)!!, base); bolt(b.piece(a[l2.id]!!)!!, base)
+            val c = attach(7, 0, 1)
+            bolt(b.piece(c[l1.id]!!)!!, base); bolt(b.piece(c[l2.id]!!)!!, base)
+            val barA = b.piece(a[bar.id]!!)!!; val barB = b.piece(c[bar.id]!!)!!
+            val s1 = p(Kind.BEAM9, Axis.X, 1, 7, 4); bolt(s1, barA, barB)
+            val s2 = p(Kind.BEAM9, Axis.X, 1, 7, 6); bolt(s2, barA, barB)
+            Kit("bench", KitSet.CHALLENGE, "Park bench", "Banca de parque",
+                "Before the River bridge", "Antes del Puente del río",
+                "Build one leg frame on the tray, copy it, and the seat spans the gap between them, like a road between two banks. The brace keeps each frame square.",
+                "Arma un marco de patas en la bandeja, cópialo, y el asiento cruza el hueco entre ellos, como un camino entre dos orillas. El tirante mantiene cada marco firme.",
+                TestKind.SHAKE, steps.toList(), forMission = "bridge")
+        }
+
+        /** before the Rolling cart: a garden wagon. Four wheels on hub bolts, a chassis, a deck, a pull handle. Teaches wheels. */
+        private fun wagon() = Maker().run {
+            val wa = p(Kind.WHEEL, Axis.Z, 1, 1, 2); val wb = p(Kind.WHEEL, Axis.Z, 5, 1, 2)
+            p(Kind.BEAM5, Axis.X, 2, 2, 3); hubs(wa, wb)
+            val wc = p(Kind.WHEEL, Axis.Z, 1, 1, 6); val wd = p(Kind.WHEEL, Axis.Z, 5, 1, 6)
+            p(Kind.BEAM5, Axis.X, 2, 2, 5); hubs(wc, wd)
+            val f1 = b.piece(b.at(2, 2, 3)!!)!!; val f2 = b.piece(b.at(2, 2, 5)!!)!!
+            val deck = p(Kind.PLATE, Axis.X, 2, 3, 3); bolt(deck, f1, f2)
+            val handle = beam(0, 4, 4, Axis.X, 7); bolt(handle, deck)
+            Kit("wagon", KitSet.CHALLENGE, "Garden wagon", "Carrito de jardín",
+                "Before the Rolling cart", "Antes del Carrito rodante",
+                "Each wheel turns on one bolt through its hub, so the wagon rolls instead of sliding. Nothing is bolted to the base: it is free to go.",
+                "Cada rueda gira sobre un perno en su centro, así el carrito rueda en vez de arrastrarse. Nada va atornillado a la base: queda libre.",
+                TestKind.PUSH, steps.toList(), forMission = "cart")
+        }
+
+        /** before the Drawbridge: a toolbox. Two locked end walls, a corner bracket, a lid on one front-back bolt. Teaches the hinge and the bracket. */
+        private fun toolbox() = Maker().run {
+            val n1 = p(Kind.BEAM5, Axis.Y, 2, 1, 5); bolt(n1, base)
+            val n2 = p(Kind.BEAM5, Axis.Y, 3, 1, 5); bolt(n2, base, n1)
+            val br = p(Kind.BRACKET, Axis.X, 4, 1, 5); bolt(br, base, n2)
+            val f1 = p(Kind.BEAM3, Axis.Y, 8, 1, 6); bolt(f1, base)
+            val f2 = p(Kind.BEAM3, Axis.Y, 9, 1, 6); bolt(f2, base, f1)
+            val ft = p(Kind.BEAM3, Axis.X, 8, 4, 6); bolt(ft, f1, f2)
+            val lid = p(Kind.BEAM9, Axis.X, 2, 5, 6)
+            one(lid, n1, intArrayOf(2, 5, 6), intArrayOf(2, 5, 5))
+            Kit("toolbox", KitSet.CHALLENGE, "Toolbox", "Caja de herramientas",
+                "Before the Drawbridge", "Antes del Puente levadizo",
+                "One bolt is a hinge: the lid swings on it and comes back down. The bracket locks the wall's corner so only the lid moves.",
+                "Un perno es una bisagra: la tapa gira en él y vuelve a bajar. La escuadra fija la esquina de la pared para que solo se mueva la tapa.",
+                TestKind.LIFT, steps.toList(), forMission = "drawbridge")
+        }
+
+        /** before the Ramp run: a skateboard. Two axles with a wheel locked on each end, rails turning on them, a deck. Teaches the axle. */
+        private fun skateboard() = Maker().run {
+            val axles = ArrayList<Piece>()
+            for (x in intArrayOf(2, 7)) {
+                val w1 = p(Kind.WHEEL, Axis.Z, x - 1, 1, 1)
+                val ax = p(Kind.AXLE, Axis.Z, x, 2, 2)
+                val w2 = p(Kind.WHEEL, Axis.Z, x - 1, 1, 9)
+                one(w1, ax, intArrayOf(x, 2, 1), intArrayOf(x, 2, 2)); one(w2, ax, intArrayOf(x, 2, 9), intArrayOf(x, 2, 8))
+                axles += ax
+            }
+            val r1 = p(Kind.BEAM9, Axis.X, 1, 3, 3); val r2 = p(Kind.BEAM9, Axis.X, 1, 3, 5)
+            for (r in listOf(r1, r2)) { val bs = axles.map { ax -> Bolt(r.id, ax.id, ax.x, 3, r.z, ax.x, 2, r.z) }; b.bolts.addAll(bs); steps.add(KitStep(null, bs)) }
+            val deck = p(Kind.PLATE, Axis.X, 3, 4, 3); bolt(deck, r1, r2)
+            Kit("skateboard", KitSet.CHALLENGE, "Skateboard", "Patineta",
+                "Before the Ramp run", "Antes de la Bajada en rampa",
+                "A wheel bolted on an axle's end is fixed to it (a collar), so they turn together. The rails bolted to the axles let them spin in their holes.",
+                "Una rueda atornillada en la punta de un eje queda fija (un collarín), así giran juntos. Los rieles atornillados a los ejes los dejan girar en sus agujeros.",
+                TestKind.RAMP, steps.toList(), forMission = "ramp")
+        }
 
         /** an Art Deco-style stepped tower: four legs on a wide tied base, a floor, a narrower tier, a spire */
         private fun skyscraper() = Maker().run {
@@ -126,16 +234,32 @@ private class Maker {
     val t = Build(Kind.TRAY)
     val steps = ArrayList<KitStep>()
     val base get() = b.piece(Build.BASE_ID)!!
+    val tbase get() = t.piece(Build.BASE_ID)!!
+
+    /** 0.8.0: the old fixed beams become the one Beam of any length (the toolbox only has that one now) */
+    private fun make(on: Build, k: Kind, ax: Axis, x: Int, y: Int, z: Int, flip: Int): Piece? =
+        if (k.isBeam) on.placeBeam(x, y, z, ax, k.len) else on.placeExact(k, ax, x, y, z, flip)
 
     fun p(k: Kind, ax: Axis, x: Int, y: Int, z: Int, flip: Int = 0): Piece {
-        val p = b.placeExact(k, ax, x, y, z, flip) ?: error("kit: ${k.label} at $x,$y,$z $ax does not fit")
+        val p = make(b, k, ax, x, y, z, flip) ?: error("kit: ${k.label} at $x,$y,$z $ax does not fit")
+        steps.add(KitStep(p, emptyList())); return p
+    }
+    /** a beam of any length */
+    fun beam(x: Int, y: Int, z: Int, ax: Axis, len: Int): Piece {
+        val p = b.placeBeam(x, y, z, ax, len) ?: error("kit: beam $len at $x,$y,$z $ax does not fit")
         steps.add(KitStep(p, emptyList())); return p
     }
 
     /** a piece on the side tray */
     fun pt(k: Kind, ax: Axis, x: Int, y: Int, z: Int, flip: Int = 0): Piece {
-        val p = t.placeExact(k, ax, x, y, z, flip) ?: error("kit: ${k.label} at $x,$y,$z $ax does not fit on the tray")
+        val p = make(t, k, ax, x, y, z, flip) ?: error("kit: ${k.label} at $x,$y,$z $ax does not fit on the tray")
         steps.add(KitStep(p, emptyList(), onTray = true)); return p
+    }
+    /** exactly one bolt (a hinge, or a collar), between the cells [a] (of p) and [c] (of q) */
+    fun one(p: Piece, q: Piece, a: IntArray, c: IntArray) {
+        val bo = Bolt(p.id, q.id, a[0], a[1], a[2], c[0], c[1], c[2])
+        require(b.at(a[0], a[1], a[2]) == p.id && b.at(c[0], c[1], c[2]) == q.id) { "kit: bolt cells do not match" }
+        b.bolts.add(bo); steps.add(KitStep(null, listOf(bo)))
     }
 
     /** one bolt step: [p] to each of [others], two bolts where their faces allow (locks), else one */
@@ -149,11 +273,12 @@ private class Maker {
     }
 
     /** lift the tray's group onto the model, moved by (dx, dy, dz): it must fit and rest on the model; returns tray id -> model id */
-    fun attach(dx: Int, dy: Int, dz: Int): Map<Int, Int> {
+    fun attach(dx: Int, dy: Int, dz: Int, copy: Boolean = false): Map<Int, Int> {
         val g = t.group()
         require(b.groupFits(g, dx, dy, dz)) { "kit: the group does not fit or rest at $dx,$dy,$dz" }
         val ids = b.placeGroup(g, dx, dy, dz)!!
-        t.reset(); steps.add(KitStep(null, emptyList(), attach = intArrayOf(dx, dy, dz))); return ids
+        if (!copy) t.reset()
+        steps.add(KitStep(null, emptyList(), attach = intArrayOf(dx, dy, dz), copy = copy)); return ids
     }
 
     /** the hub bolts of wheels, in one step */
@@ -168,6 +293,13 @@ private class Maker {
         val pr = b.braceProposal(a, c) ?: error("kit: no brace from ${a.x},${a.y},${a.z} to ${c.x},${c.y},${c.z}")
         val p = b.placeBrace(pr, a.nx, a.ny, a.nz)!!
         steps.add(KitStep(p, b.bolts.filter { it.a == p.id || it.b == p.id }))
+    }
+    fun thit(x: Int, y: Int, z: Int, nx: Int, ny: Int, nz: Int) = Hit(x, y, z, nx, ny, nz, t.at(x, y, z) ?: error("kit: no tray piece at $x,$y,$z"), 0f)
+    /** a brace on the tray */
+    fun braceT(a: Hit, c: Hit) {
+        val pr = t.braceProposal(a, c) ?: error("kit: no tray brace from ${a.x},${a.y},${a.z} to ${c.x},${c.y},${c.z}")
+        val p = t.placeBrace(pr, a.nx, a.ny, a.nz)!!
+        steps.add(KitStep(p, t.bolts.filter { it.a == p.id || it.b == p.id }, onTray = true))
     }
 
     /** up to two bolts between p and o through faces they share, as far apart as possible */

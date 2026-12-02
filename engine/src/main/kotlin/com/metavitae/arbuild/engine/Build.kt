@@ -14,6 +14,7 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     BEAM3("Beam 3", 3, 1, 1f),
     BEAM5("Beam 5", 5, 1, 1f),
     BEAM9("Beam 9", 9, 1, 1f),
+    BEAM("Beam", 9, 1, 1f),          // 0.8.0: any length, from the hole you touch to the hole you slide to ([Piece.end] = its far end)
     PLATE("Plate", 5, 3, 0.55f),     // a flanged deck plate, 5 x 3 holes, always lies flat
     WHEEL("Wheel", 3, 3, 0.45f),     // a rubber-tyred wheel, 3 holes across, 1 thick; [Piece.axis] is its axle line
     BRACKET("Bracket", 3, 3, 0.6f),  // an angle bracket: an L of two 3-hole arms standing upright; [Piece.axis] is the flat arm's line
@@ -23,6 +24,10 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     TRAY("Tray", Build.TRAY_N, Build.TRAY_N, 0.6f);   // 0.6.1: the side tray, where a group is built before it joins the model
 
     val flatOnly get() = this == PLATE || this == BASE || this == TRAY
+    /** a straight beam of any kind (the old fixed 3, 5, 9 hole ones still load from saves) */
+    val isBeam get() = this == BEAM3 || this == BEAM5 || this == BEAM9 || this == BEAM
+    /** 0.8.0 (founder 12-01): placed by sliding from one hole to another */
+    val dragged get() = this == BEAM || this == AXLE || this == PLATE
 }
 
 /**
@@ -171,6 +176,11 @@ class Build(val baseKind: Kind = Kind.BASE) {
         const val HOLE_M = 0.016f // one hole step in metres
         const val BASE_ID = 0
         const val BRACE_MAX = 10   // the longest brace, in holes each way
+        const val BEAM_MIN = 2     // 0.8.0: a beam is 2 to 12 holes long
+        const val BEAM_MAX = 12
+        /** a straight beam from (x, y, z), [len] holes along +[axis] */
+        fun beam(id: Int, x: Int, y: Int, z: Int, axis: Axis, len: Int) =
+            Piece(id, Kind.BEAM, x, y, z, axis, 0, intArrayOf(x + axis.dx * (len - 1), y + axis.dy * (len - 1), z + axis.dz * (len - 1)))
     }
 
     val pieces = ArrayList<Piece>()
@@ -231,6 +241,41 @@ class Build(val baseKind: Kind = Kind.BASE) {
         val p = Piece(nextId, kind, x, y, z, axis, flip)
         if (!fits(p)) return null
         nextId++; add(p); return p
+    }
+
+    fun placeBeam(x: Int, y: Int, z: Int, axis: Axis, len: Int): Piece? = placePiece(beam(-1, x, y, z, axis, len))
+
+    /**
+     * 0.8.0 (founder 12-01: "set the pieces on whatever hole we choose to set it to and from"): a piece that starts in the
+     * cell [s] and runs along the direction [d] (a unit step). A beam is [len] holes long; an axle or a plate keeps its own
+     * size (a plate's width sits centred on the start). It must fit and rest on something.
+     */
+    fun dragProposal(kind: Kind, s: IntArray, d: IntArray, len: Int): Piece? {
+        val k = d.indexOfFirst { it != 0 }; if (k < 0) return null
+        val axis = Axis.entries[k]; val neg = d[k] < 0
+        val cands = ArrayList<Piece>()
+        when (kind) {
+            Kind.BEAM -> {
+                val n = len.coerceIn(BEAM_MIN, BEAM_MAX)
+                val lo = s.copyOf(); if (neg) lo[k] -= n - 1
+                cands.add(beam(-1, lo[0], lo[1], lo[2], axis, n))
+            }
+            Kind.AXLE -> {
+                if (axis == Axis.Y) return null
+                val lo = s.copyOf(); if (neg) lo[k] -= kind.len - 1
+                cands.add(Piece(-1, kind, lo[0], lo[1], lo[2], axis))
+            }
+            Kind.PLATE -> {
+                if (axis == Axis.Y) return null
+                val w = if (axis == Axis.X) 2 else 0   // the width runs across the drag
+                for (off in intArrayOf(-1, 0, -2)) {
+                    val lo = s.copyOf(); if (neg) lo[k] -= kind.len - 1; lo[w] += off
+                    cands.add(Piece(-1, kind, lo[0], lo[1], lo[2], axis))
+                }
+            }
+            else -> return null
+        }
+        return cands.firstOrNull { fits(it) && rests(it) }
     }
 
     /** put in a ready-made piece (a kit step) under the next id; false when it does not fit */

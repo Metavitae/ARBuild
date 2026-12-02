@@ -44,7 +44,7 @@ object Likeness {
     }
 
     private fun turned(c: IntArray) = intArrayOf(-c[2], c[1], c[0])   // a quarter turn about the vertical
-    private fun pieceKey(k: Kind, cs: List<IntArray>) = k.name + ":" + cs.map { key(it[0], it[1], it[2]) }.sorted().joinToString(",")
+    private fun pieceKey(k: Kind, cs: List<IntArray>) = (if (k.isBeam) "BEAM" else k.name) + ":" + cs.map { key(it[0], it[1], it[2]) }.sorted().joinToString(",")
     private fun cells(b: Build) = b.pieces.filter { it.id != Build.BASE_ID }.flatMap { it.cells() }
     private fun key(x: Int, y: Int, z: Int) = ((x + 512).toLong() shl 20) or ((y + 512).toLong() shl 10) or (z + 512).toLong()
 }

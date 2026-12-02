@@ -270,9 +270,9 @@ class EngineTest {
         for (k in Kit.ALL) {
             for (n in 0..k.steps.size) { val b = Build(); val t = Build(Kind.TRAY); assertTrue("${k.id}: step $n applies", k.apply(b, t, n)) }
             val b = Build(); val tray = Build(Kind.TRAY); k.apply(b, tray, k.steps.size)
-            assertEquals(k.pieceCount, b.pieces.size - 1)
+            if (k.steps.none { it.copy }) assertEquals(k.pieceCount, b.pieces.size - 1)
             assertEquals("${k.id}: the tray is empty at the end", 1, tray.pieces.size)
-            assertEquals("${k.id}: one group built on the tray and attached", 1, k.steps.count { it.attach != null })
+            if (k.forMission == null) assertEquals("${k.id}: one group built on the tray and attached", 1, k.steps.count { it.attach != null })
             assertTrue("${k.id}: every bolt joins pieces that exist", b.bolts.all { b.piece(it.a) != null && b.piece(it.b) != null })
             val loose = b.pieces.count { it.id != Build.BASE_ID && b.boltCount(it.id) == 0 }
             val sim = Sim(b, null, k.test); val v = sim.runAll(); sim.close()
@@ -331,5 +331,40 @@ class EngineTest {
         // a different model scores low
         val car = Build(); Kit.TOY_CAR.apply(car, Build(Kind.TRAY), Kit.TOY_CAR.steps.size)
         val c = Likeness.of(model, car); println("likeness: toy car vs skyscraper = %.2f".format(c)); assertTrue(c < 0.4f)
+    }
+
+    // ------------------------------------------------------------ 0.8.0: beams of any length, hole to hole; a kit before each challenge
+
+    @Test fun beamsFromHoleToHole() {
+        val b = Build()
+        // up from a base hole, 6 holes long
+        val up = b.dragProposal(Kind.BEAM, intArrayOf(3, 1, 3), intArrayOf(0, 1, 0), 6)!!
+        assertEquals(listOf(3, 1, 3), up.lo.toList()); assertEquals(6, up.cellCount); assertEquals(Axis.Y, up.axis)
+        val p = b.placePiece(up)!!
+        // from the beam's side, towards -x, 4 long: it starts next to the beam and runs away from it
+        val left = b.dragProposal(Kind.BEAM, intArrayOf(2, 4, 3), intArrayOf(-1, 0, 0), 3)!!
+        assertEquals(listOf(0, 4, 3), left.lo.toList()); assertEquals(3, left.cellCount)
+        assertNull("off the base", b.dragProposal(Kind.BEAM, intArrayOf(2, 4, 3), intArrayOf(-1, 0, 0), 4))
+        assertNull("in the air", b.dragProposal(Kind.BEAM, intArrayOf(8, 9, 8), intArrayOf(1, 0, 0), 3))
+        assertNull("an axle never stands", b.dragProposal(Kind.AXLE, intArrayOf(6, 1, 6), intArrayOf(0, 1, 0), 7))
+        assertNotNull(b.dragProposal(Kind.AXLE, intArrayOf(4, 1, 2), intArrayOf(0, 0, 1), 7))
+        val pl = b.dragProposal(Kind.PLATE, intArrayOf(9, 1, 6), intArrayOf(-1, 0, 0), 5)!!
+        assertEquals(listOf(5, 1, 5), pl.lo.toList())
+        // saves, bolts and a turned group keep a beam's cells
+        b.placePiece(left)!!; b.boltAllTouching()
+        val s = b.save(); val c = Build(); assertTrue(c.load(s)); assertEquals(s, c.save())
+        val g = b.group(); var t = g; repeat(4) { t = t.turned() }
+        for ((x, y) in g.pieces.zip(t.pieces)) assertEquals(x.cells().map { it.toList() }.toSet(), y.cells().map { it.toList() }.toSet())
+        assertTrue(p.kind.isBeam && p.kind.dragged)
+    }
+
+    @Test fun everyChallengeHasItsKit() {
+        for (m in Mission.ALL) {
+            val k = Kit.forMission(m); assertNotNull("${m.id} has a kit", k)
+            assertTrue("${k!!.id} uses only the one Beam", k.needs.none { it.isBeam && it != Kind.BEAM })
+        }
+        assertTrue("the bench teaches groups", Kit.BENCH.usesTray)
+        assertTrue(Kit.LADDER.needs.containsAll(listOf(Kind.BEAM, Kind.PLATE)))
+        assertTrue(Kind.WHEEL in Kit.WAGON.needs && Kind.BRACKET in Kit.TOOLBOX.needs && Kind.AXLE in Kit.SKATEBOARD.needs && Kind.BRACE in Kit.BENCH.needs)
     }
 }

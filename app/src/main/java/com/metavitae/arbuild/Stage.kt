@@ -18,6 +18,7 @@ import com.metavitae.arbuild.engine.Axis
 import com.metavitae.arbuild.engine.Bolt
 import com.metavitae.arbuild.engine.Bridge
 import com.metavitae.arbuild.engine.Build
+import com.metavitae.arbuild.engine.DIRS
 import com.metavitae.arbuild.engine.Cart
 import com.metavitae.arbuild.engine.Group
 import com.metavitae.arbuild.engine.Hit
@@ -73,7 +74,9 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private fun unzoomX(x: Float) = w / 2f + (x - w / 2f) / zoom
     private fun unzoomY(y: Float) = h / 2f + (y - h / 2f) / zoom
 
-    @Volatile var tool: Kind? = Kind.BEAM9          // null = the Bolt tool
+    @Volatile var tool: Kind? = Kind.BEAM           // null = the Bolt tool
+    /** 0.8.0: the side tray shows only once a kit has taught groups (founder 12-01: "much cleaner and simpler") */
+    @Volatile var trayOn = true
     @Volatile var axis: Axis = Axis.Y
     /** the bracket's shape: ⌞ ⌟ ⌜ ⌝ (see [Piece.flip]) */
     @Volatile var flip: Int = 0
@@ -93,6 +96,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         class Placed(val id: Int, val tray: Boolean) : Act(); class Bolted(val b: Bolt, val tray: Boolean) : Act()
         /** a group set down on the model: its new pieces, and the tray as it was */
         class Attached(val ids: List<Int>, val traySave: String) : Act()
+        /** 0.8.0: the ↺ reset; Undo brings the whole build back */
+        class Cleared(val buildSave: String, val traySave: String, val kitStep: Int) : Act()
     }
     private val undo = ArrayList<Act>()
 
@@ -335,14 +340,14 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
                 }
                 continue
             }
-            if (kind == 3) { clearPreview(); braceA = null; downOnBuild = false; continue }   // a pinch began: drop what the finger was doing
+            if (kind == 3) { clearPreview(); braceA = null; dragA = null; downOnBuild = false; continue }   // a pinch began: drop what the finger was doing
             if (phase != Phase.BUILD || sim != null) { if (kind == 2) tapAt = floatArrayOf(x, y); if (!arOn) orbit(kind, x, y); continue }
             if (kit != null && kitGuided) {
                 // a kit with the manual on the base: no free placing; the next step's ghost is fixed, a tap near it with the right tool puts it in
                 when (kind) {
                     0 -> { downX = x; downY = y; lastX = x; lastY = y; moved = false; downOnBuild = pick(x, y) != null }
                     1 -> { if (hypot(x - downX, y - downY) > 12f * a.density) moved = true; if (!arOn && moved) orbit(1, x, y); lastX = x; lastY = y }
-                    2 -> { if (!moved || hypot(x - downX, y - downY) < 30f * a.density) kitTap(x, y); downOnBuild = false }
+                    2 -> { if (!moved || hypot(x - downX, y - downY) < 30f * a.density) kitTap(x, y) else if (downOnBuild && tool?.dragged == true) kitTap(x, y, downX, downY); downOnBuild = false }
                 }
                 continue
             }
@@ -358,14 +363,16 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             when (kind) {
                 0 -> {
                     downX = x; downY = y; lastX = x; lastY = y; moved = false
-                    braceA = null
+                    braceA = null; dragA = null
                     val hit = pick(x, y)
                     downOnBuild = hit != null
-                    if (hit != null) preview(hit) else clearPreview()
+                    if (hit != null && tool?.dragged == true) { dragA = hit; dragTray = pickedTray; ghost = null; ghostMesh = null; hover = -1 }
+                    else if (hit != null) preview(hit) else clearPreview()
                 }
                 1 -> {
                     if (hypot(x - downX, y - downY) > 12f * a.density) moved = true
-                    if (downOnBuild) { val hit = pick(x, y); if (hit != null) preview(hit) else if (tool == Kind.BRACE) { ghost = null; ghostMesh = null } else clearPreview() }
+                    if (dragA != null) { if (moved) dragTo(x, y) }
+                    else if (downOnBuild) { val hit = pick(x, y); if (hit != null) preview(hit) else if (tool == Kind.BRACE) { ghost = null; ghostMesh = null } else clearPreview() }
                     else if (!arOn) orbit(1, x, y)
                     lastX = x; lastY = y
                 }
@@ -374,9 +381,10 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
                         val hit = pick(x, y)
                         if (tool == null) { if (hit != null && (!moved || hypot(x - downX, y - downY) < 30f * a.density)) bolt(hit) }
                         else if (tool == Kind.BRACE && ghost == null) a.hint(GameActivity.H_BRACE)
+                        else if (dragA != null && ghost == null) a.hint(if (moved) GameActivity.H_NO_ROOM else GameActivity.H_SLIDE)
                         else commitGhost()
                     }
-                    clearPreview(); braceA = null; downOnBuild = false
+                    clearPreview(); braceA = null; dragA = null; downOnBuild = false
                 }
             }
         }
@@ -412,6 +420,48 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     }
     private fun clearPreview() { ghost = null; ghostMesh = null; hover = -1 }
 
+    // ---------------------------------------------------------------- 0.8.0: hole to hole (founder 12-01)
+    /** where a sliding piece starts: the hole the finger went down on */
+    private var dragA: Hit? = null
+    private var dragTray = false
+    /**
+     * The piece starts in front of the touched hole and runs the way the finger slides: of the six directions out of that
+     * cell (never back into the face), the one whose step on screen lines up best with the slide; a beam is as many holes
+     * long as the slide covers, the others keep their size. Blocked further on? The beam stops short where it still fits.
+     */
+    private fun dragTo(x: Float, y: Float) {
+        val h = dragA ?: return; val k = tool ?: return
+        val b = on(dragTray); val m = if (dragTray) trayM else buildM
+        val s = intArrayOf(h.x + h.nx, h.y + h.ny, h.z + h.nz)
+        val p0 = screenOf(floatArrayOf(s[0] + 0.5f, s[1] + 0.5f, s[2] + 0.5f), m) ?: return
+        val fx = x - p0[0]; val fy = y - p0[1]; val fl = hypot(fx, fy)
+        if (fl < 14f * a.density) { if (ghost != null) { ghost = null; ghostMesh = null }; return }
+        var best: IntArray? = null; var bestScore = Float.MAX_VALUE; var bestT = 0f
+        for (d in DIRS) {
+            if (d[0] == -h.nx && d[1] == -h.ny && d[2] == -h.nz) continue
+            val p1 = screenOf(floatArrayOf(s[0] + d[0] + 0.5f, s[1] + d[1] + 0.5f, s[2] + d[2] + 0.5f), m) ?: continue
+            val vx = p1[0] - p0[0]; val vy = p1[1] - p0[1]; val vl2 = vx * vx + vy * vy
+            if (vl2 < 4f) continue
+            val t = (fx * vx + fy * vy) / vl2
+            if (t <= 0.4f) continue
+            val perp = abs(fx * vy - fy * vx) / sqrt(vl2)
+            val score = perp / fl
+            if (score < bestScore) { bestScore = score; best = d; bestT = t }
+        }
+        val d = best ?: run { ghost = null; ghostMesh = null; return }
+        var len = (Math.round(bestT) + 1).coerceIn(Build.BEAM_MIN, Build.BEAM_MAX)
+        var p = b.dragProposal(k, s, d, len)
+        if (k == Kind.BEAM) while (p == null && len > Build.BEAM_MIN) { len--; p = b.dragProposal(k, s, d, len) }
+        if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
+        val pp: Piece = p
+        val same = ghostTray == dragTray && (ghost?.let { g -> g.kind == pp.kind && g.lo.contentEquals(pp.lo) && g.size.contentEquals(pp.size) } ?: false)
+        if (!same) {
+            ghost = pp; ghostTray = dragTray; ghostMesh = pieceMesh(pp)
+            a.sound(Sfx.TICK, 1.2f + 0.08f * pp.cellCount.coerceAtMost(12), 0.08f)
+            if (k == Kind.BEAM) a.onBeamLength(pp.cellCount)
+        }
+    }
+
     private fun commitGhost() {
         val gp = ghost ?: return
         val b = on(ghostTray); val ms = if (ghostTray) trayMeshes else meshes
@@ -426,10 +476,10 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             changed(); a.onBraced()
             return
         }
-        val p = b.placeExact(gp.kind, gp.axis, gp.x, gp.y, gp.z, gp.flip) ?: return
+        val p = (if (gp.end != null) b.placePiece(gp) else b.placeExact(gp.kind, gp.axis, gp.x, gp.y, gp.z, gp.flip)) ?: return
         ms[p.id] = pieceMesh(p)
         undo.add(Act.Placed(p.id, ghostTray))
-        a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - p.kind.len) / 9f, 0.9f); a.buzz(14)
+        a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - p.cellCount.coerceAtMost(9)) / 9f, 0.9f); a.buzz(14)
         a.diary("${where}placed ${p.kind.label} #${p.id} at ${p.x},${p.y},${p.z} ${p.axis}" + (if (ghostTray) " · ${tray.pieces.size - 1} on the tray" else " · height ${build.height()} · deck ${build.deckHeight()}"))
         changed()
         if (!ghostTray) a.guide(GameActivity.G_PLACED) else if (tray.pieces.size == 2) a.onFirstTrayPiece()
@@ -501,13 +551,32 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     fun doUndo() = post {
         if (phase != Phase.BUILD || sim != null || carry != null) return@post
         val k = kit
-        if (k != null && kitGuided) { if (kitStep > 0) { kitStep--; k.apply(build, tray, kitStep); rebuildAll(); a.sound(Sfx.TICK, 0.9f, 0.5f); changed() }; return@post }
+        if (k != null && kitGuided) {
+            val last = undo.lastOrNull()
+            if (last is Act.Cleared) { undo.removeAt(undo.size - 1); kitStep = last.kitStep; k.apply(build, tray, kitStep) }
+            else if (kitStep > 0) { kitStep--; k.apply(build, tray, kitStep) } else return@post
+            rebuildAll(); a.sound(Sfx.TICK, 0.9f, 0.5f); changed(); return@post
+        }
         when (val u = undo.removeLastOrNull() ?: return@post) {
             is Act.Placed -> { on(u.tray).remove(u.id); (if (u.tray) trayMeshes else meshes).remove(u.id); rebuildBolts() }   // a brace's two bolts go with it
             is Act.Bolted -> { on(u.tray).bolts.removeAll { it.same(u.b) }; rebuildBolts() }
             is Act.Attached -> { for (id in u.ids) build.remove(id); tray.load(u.traySave); rebuildAll() }   // the group goes back on the tray
+            is Act.Cleared -> { build.load(u.buildSave); tray.load(u.traySave); rebuildAll(); a.diary("undo: the reset build is back (${build.pieces.size - 1} pieces)") }
         }
         a.sound(Sfx.TICK, 0.9f, 0.5f); changed()
+    }
+    /** 0.8.0, the ↺ button (founder 12-01: "a reset button for each build"): this build only, stars stay; Undo brings it back */
+    fun resetBuild() = post {
+        if (phase == Phase.TEST || sim != null) endTest()
+        if (build.pieces.size <= 1 && tray.pieces.size <= 1 && (kit == null || !kitGuided || kitStep == 0)) { a.sound(Sfx.TICK, 0.7f, 0.3f); return@post }
+        undo.add(Act.Cleared(build.save(), tray.save(), kitStep))
+        carry = null; carryOff = null; carryMeshes = emptyList(); clearPreview()
+        val k = kit
+        if (k != null && kitGuided) { kitStep = 0; k.apply(build, tray, 0) } else { build.reset(); tray.reset() }
+        rebuildAll(); changed(); a.onCarry(false)
+        a.sound(Sfx.RATTLE, 1.2f, 0.5f); a.buzz(20)
+        a.diary("reset" + (kit?.let { " (kit ${it.id})" } ?: " (${mission.id})") + " · Undo brings it back")
+        a.onReset()
     }
     fun startOver() = post {
         if (phase == Phase.TEST || sim != null) endTest()
@@ -560,7 +629,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.diary("kit: ${k.title} · " + if (guided) "manual on the base, step $kitStep of ${k.steps.size}" else "own build from the picture, ${build.pieces.size - 1} pieces")
     }
     /** the tap with the right tool, near the next step's ghost (on screen: AR fingers are not precise), puts it in */
-    private fun kitTap(x: Float, y: Float) {
+    private fun kitTap(x: Float, y: Float, x2: Float = x, y2: Float = y) {
         val k = kit ?: return
         val st = k.steps.getOrNull(kitStep) ?: run { a.onKitHint(GameActivity.KH_DONE); return }
         val att = st.attach
@@ -572,14 +641,14 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             else -> st.bolts.map { floatArrayOf(it.px, it.py, it.pz) }
         }
         val reach = 70f * a.density
-        if (spots.none { c -> screenOf(c, m)?.let { hypot(it[0] - x, it[1] - y) < reach } == true }) {
+        if (spots.none { c -> screenOf(c, m)?.let { hypot(it[0] - x, it[1] - y) < reach || hypot(it[0] - x2, it[1] - y2) < reach } == true }) {
             a.sound(Sfx.TICK, 0.7f, 0.4f); a.onKitHint(if (att == null && st.piece == null) GameActivity.KH_BOLT else GameActivity.KH_GHOST); return
         }
         if (!k.apply(build, tray, kitStep + 1)) { a.diary("kit step ${kitStep + 1}: did not fit"); k.apply(build, tray, kitStep); return }
         kitStep++
         when {
             att != null -> { a.sound(Sfx.CLANK, 0.75f, 1f); a.buzz(30) }
-            st.piece != null -> { a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - st.piece!!.kind.len) / 9f, 0.9f); a.buzz(14) }
+            st.piece != null -> { a.sound(Sfx.CLANK, 0.9f + 0.25f * (9 - st.piece!!.cellCount.coerceAtMost(9)) / 9f, 0.9f); a.buzz(14) }
             else -> { a.sound(Sfx.RATCHET, 1f, 0.9f); a.buzz(25) }
         }
         a.diary("kit ${k.id} step $kitStep of ${k.steps.size}: " + when {
@@ -805,7 +874,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private fun pick(sx: Float, sy: Float): Hit? {
         val r = ray(sx, sy) ?: return null
         val hm = build.pick(r[0], r[1], r[2], r[3], r[4], r[5])
-        val ht = tray.pick(r[0] - TRAY_X, r[1], r[2] - TRAY_Z, r[3], r[4], r[5])
+        val ht = if (trayOn) tray.pick(r[0] - TRAY_X, r[1], r[2] - TRAY_Z, r[3], r[4], r[5]) else null
         pickedTray = ht != null && (hm == null || ht.t < hm.t)
         return if (pickedTray) ht else hm
     }
@@ -836,13 +905,13 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             drawMesh(m, model, col, if (placing) 0.85f else 1f, hi)
         }
         // the side tray and what is on it (hidden while its group is carried)
-        if (!placing) for (p in tray.pieces) {
+        if (!placing && trayOn) for (p in tray.pieces) {
             if (carry != null && !carryCopy && p.id != Build.BASE_ID) continue
             val m = trayMeshes[p.id] ?: continue
             val loose = tool == null && kit == null && p.id != Build.BASE_ID && tray.boltCount(p.id) == 0
             drawMesh(m, trayM, colourOf(p.kind), 1f, when { p.id == hover && hoverTray -> 0.9f; loose -> 0.45f; else -> 0f })
         }
-        if (!placing && (carry == null || carryCopy)) trayBoltMesh?.let { drawMesh(it, trayM, BOLT, 1f, 0f) }
+        if (!placing && trayOn && (carry == null || carryCopy)) trayBoltMesh?.let { drawMesh(it, trayM, BOLT, 1f, 0f) }
         if (testing) {
             for ((id, mesh) in boltParts) { s!!.pieceMatrix(id, pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(mesh, modelM, BOLT, 1f, 0f) }
             loadMesh?.let { s!!.loadMatrix(pm); Matrix.multiplyMM(modelM, 0, buildM, 0, pm, 0); drawMesh(it, modelM, IRON, 1f, 0f) }
@@ -938,8 +1007,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             Kind.PLATE, Kind.BASE, Kind.TRAY -> booleanArrayOf(false, false, true, true, false, false)
             else -> BooleanArray(6) { f -> f / 2 != p.axis.ordinal }
         }
-        val x0 = p.x + g; val y0 = p.y + g; val z0 = p.z + g
-        val x1 = p.x + p.size[0] - g; val y1 = p.y + p.size[1] - g; val z1 = p.z + p.size[2] - g
+        val x0 = p.lo[0] + g; val y0 = p.lo[1] + g; val z0 = p.lo[2] + g
+        val x1 = p.lo[0] + p.size[0] - g; val y1 = p.lo[1] + p.size[1] - g; val z1 = p.lo[2] + p.size[2] - g
         if (p.kind == Kind.PLATE) {
             // a deck plate: a thin top sheet with folded flanges down its sides
             val t = 0.22f
