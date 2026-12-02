@@ -1032,6 +1032,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         GLES20.glUniform3f(loc("uCol"), col[0], col[1], col[2])
         GLES20.glUniform1f(loc("uA"), alpha); GLES20.glUniform1f(loc("uHi"), hi)
         val ap = GLES20.glGetAttribLocation(meshProg, "p"); val an = GLES20.glGetAttribLocation(meshProg, "n"); val au = GLES20.glGetAttribLocation(meshProg, "u")
+        if (fb.capacity() < 9) return   // nothing to draw (never hand GL an empty mesh)
         fb.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, 36, fb); GLES20.glEnableVertexAttribArray(ap)
         fb.position(3); GLES20.glVertexAttribPointer(an, 3, GLES20.GL_FLOAT, false, 36, fb); GLES20.glEnableVertexAttribArray(an)
         fb.position(6); GLES20.glVertexAttribPointer(au, 3, GLES20.GL_FLOAT, false, 36, fb); GLES20.glEnableVertexAttribArray(au)
@@ -1076,7 +1077,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             box(gb, 0f, gy, 0f, n, gy + th, th, BooleanArray(6)); box(gb, 0f, gy, n - th, n, gy + th, n, BooleanArray(6))
             box(gb, 0f, gy, 0f, th, gy + th, n, BooleanArray(6)); box(gb, n - th, gy, 0f, n, gy + th, n, BooleanArray(6))
         }
-        goalMesh = buf(gb.toFloatArray())
+        goalMesh = if (gb.isEmpty()) null else buf(gb.toFloatArray())   // 0.8.2: a kit with no finish line has no goal to draw (an empty mesh crashed)
     }
 
     private fun pieceMesh(p: Piece): FloatBuffer {
