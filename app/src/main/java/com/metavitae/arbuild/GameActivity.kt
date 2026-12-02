@@ -67,6 +67,7 @@ class GameActivity : Activity() {
     private lateinit var missionLine: TextView
     private lateinit var hintView: TextView
     private lateinit var card: LinearLayout
+    private lateinit var cardScroll: android.widget.ScrollView
     private lateinit var tools: LinearLayout
     private lateinit var turnBtn: TextView
     private lateinit var resetBtn: TextView
@@ -225,7 +226,10 @@ class GameActivity : Activity() {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(22), dp(24), dp(20))
             background = round(Color.argb(235, 16, 19, 27), Color.argb(120, 150, 190, 230), 24); isClickable = true; visibility = View.GONE
         }
-        root.addView(card, FrameLayout.LayoutParams(dp(310), -2, Gravity.CENTER))
+        // 0.8.4 (founder 12-01: "how do I leave the help screen?"): a tall card scrolls, so its button is always reachable
+        cardScroll = android.widget.ScrollView(this).apply { isVerticalScrollBarEnabled = false; isFillViewport = false; addView(card, FrameLayout.LayoutParams(-1, -2)) }
+        root.addView(cardScroll, FrameLayout.LayoutParams(dp(310), -2, Gravity.CENTER).apply { topMargin = dp(16); bottomMargin = dp(16) })
+        card.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) cardScroll.scrollTo(0, 0) }   // a new card starts at its top
 
         pickTool(Kind.BEAM)
         onBuildChanged(mission, build.save(), build.pieces.size - 1, build.bolts.size, build.pieces.count { it.id != Build.BASE_ID && build.boltCount(it.id) == 0 },
@@ -250,6 +254,12 @@ class GameActivity : Activity() {
         if (!started) return
         if (arOn && stage?.resumeAr() == false) { arOn = false; diary("Google AR would not start") }
         glv?.onResume()
+    }
+    /** 0.8.4: the phone's Back closes an open card (help, menu, kit card) instead of leaving the game */
+    @Deprecated("Activity back handling")
+    override fun onBackPressed() {
+        if (::card.isInitialized && card.visibility == View.VISIBLE) { card.visibility = View.GONE; return }
+        @Suppress("DEPRECATION") super.onBackPressed()
     }
     override fun onPause() { super.onPause(); glv?.onPause(); stage?.pauseAr() }
     override fun onDestroy() { super.onDestroy(); stage?.closeAr(); sfx.release() }
