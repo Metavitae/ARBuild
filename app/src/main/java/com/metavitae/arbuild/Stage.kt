@@ -363,7 +363,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             when (kind) {
                 0 -> {
                     downX = x; downY = y; lastX = x; lastY = y; moved = false
-                    braceA = null; dragA = null
+                    braceA = null; dragA = null; dragDir = null; dragFar = 0; dragBack = 0
                     val hit = pick(x, y)
                     downOnBuild = hit != null
                     if (hit != null && tool?.dragged == true) { dragA = hit; dragTray = pickedTray; ghost = null; ghostMesh = null; hover = -1 }
@@ -425,6 +425,14 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     private var dragA: Hit? = null
     private var dragTray = false
     /**
+     * Slide back through (founder 12-01, route 1: "what if I want to use a hole in the middle?"): once a beam has picked its
+     * line ([dragDir]), the farthest it reached on that side holds ([dragFar], holes past the start); sliding back past the
+     * start hole and out the other side grows it that way too ([dragBack]), so the touched hole ends up in the middle.
+     */
+    private var dragDir: IntArray? = null
+    private var dragFar = 0
+    private var dragBack = 0
+    /**
      * The piece starts in front of the touched hole and runs the way the finger slides: of the six directions out of that
      * cell (never back into the face), the one whose step on screen lines up best with the slide; a beam is as many holes
      * long as the slide covers, the others keep their size. Blocked further on? The beam stops short where it still fits.
@@ -435,6 +443,8 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val s = intArrayOf(h.x + h.nx, h.y + h.ny, h.z + h.nz)
         val p0 = screenOf(floatArrayOf(s[0] + 0.5f, s[1] + 0.5f, s[2] + 0.5f), m) ?: return
         val fx = x - p0[0]; val fy = y - p0[1]; val fl = hypot(fx, fy)
+        val locked = dragDir
+        if (k == Kind.BEAM && locked != null) { beamThrough(b, m, s, p0, locked, fx, fy); return }
         if (fl < 14f * a.density) { if (ghost != null) { ghost = null; ghostMesh = null }; return }
         var best: IntArray? = null; var bestScore = Float.MAX_VALUE; var bestT = 0f
         for (d in DIRS) {
@@ -449,11 +459,32 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             if (score < bestScore) { bestScore = score; best = d; bestT = t }
         }
         val d = best ?: run { ghost = null; ghostMesh = null; return }
+        // a beam keeps its line once the slide is a hole and a half long: from then on it can also grow back through the start
+        if (k == Kind.BEAM && bestT >= 1.5f) { dragDir = d; dragFar = 0; dragBack = 0; beamThrough(b, m, s, p0, d, fx, fy); return }
         var len = (Math.round(bestT) + 1).coerceIn(Build.BEAM_MIN, Build.BEAM_MAX)
         var p = b.dragProposal(k, s, d, len)
         if (k == Kind.BEAM) while (p == null && len > Build.BEAM_MIN) { len--; p = b.dragProposal(k, s, d, len) }
         if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
-        val pp: Piece = p
+        showDragGhost(k, p)
+    }
+    /** a beam on its chosen line: far side held at its farthest, the other side follows the finger past the start */
+    private fun beamThrough(b: Build, m: FloatArray, s: IntArray, p0: FloatArray, d: IntArray, fx: Float, fy: Float) {
+        val p1 = screenOf(floatArrayOf(s[0] + d[0] + 0.5f, s[1] + d[1] + 0.5f, s[2] + d[2] + 0.5f), m) ?: return
+        val vx = p1[0] - p0[0]; val vy = p1[1] - p0[1]; val vl2 = vx * vx + vy * vy
+        if (vl2 < 4f) return
+        val t = (fx * vx + fy * vy) / vl2
+        if (t >= 0f) { dragFar = maxOf(dragFar, Math.round(t)); dragBack = 0 }
+        else dragBack = Math.round(-t)
+        var far = dragFar.coerceIn(1, Build.BEAM_MAX - 1)
+        var back = dragBack.coerceIn(0, Build.BEAM_MAX - 1 - far)
+        fun propose() = b.dragProposal(Kind.BEAM, intArrayOf(s[0] - d[0] * back, s[1] - d[1] * back, s[2] - d[2] * back), d, far + back + 1)
+        var p = propose()
+        while (p == null && back > 0) { back--; p = propose() }      // blocked behind: stop short there
+        while (p == null && far > 1) { far--; p = propose() }        // blocked ahead: the same
+        if (p == null) { if (ghost != null) a.hint(GameActivity.H_NO_ROOM); ghost = null; ghostMesh = null; return }
+        showDragGhost(Kind.BEAM, p)
+    }
+    private fun showDragGhost(k: Kind, pp: Piece) {
         val same = ghostTray == dragTray && (ghost?.let { g -> g.kind == pp.kind && g.lo.contentEquals(pp.lo) && g.size.contentEquals(pp.size) } ?: false)
         if (!same) {
             ghost = pp; ghostTray = dragTray; ghostMesh = pieceMesh(pp)
