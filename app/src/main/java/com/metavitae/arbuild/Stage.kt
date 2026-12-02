@@ -69,7 +69,14 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
     /** how much the view is magnified (1 = as the camera sees it) */
     @Volatile var zoom = 1f; private set
     private var uvDirty = true
-    fun zoomBy(f: Float) = post { zoom = (zoom * f).coerceIn(1f, ZOOM_MAX); uvDirty = true }
+    fun zoomBy(f: Float) = post { if (arOn) size = (size * f).coerceIn(SIZE_MIN, SIZE_MAX) else { zoom = (zoom * f).coerceIn(1f, ZOOM_MAX); uvDirty = true } }
+    /**
+     * 0.8.5 (founder 12-01: "it just zooms the camera view, not the model"): in AR a pinch makes the model itself bigger or
+     * smaller on the real table (the camera picture stays as it is). 1 = a hole every [Build.HOLE_M].
+     */
+    @Volatile var size = 1f; private set
+    /** the base's width on the table, in cm */
+    val baseCm get() = Build.N * Build.HOLE_M * size * 100f
     /** the screen point the camera would see there without the zoom (Google AR's own hit tests know nothing of it) */
     private fun unzoomX(x: Float) = w / 2f + (x - w / 2f) / zoom
     private fun unzoomY(y: Float) = h / 2f + (y - h / 2f) / zoom
@@ -213,7 +220,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val pl = hypot(pageDX, pageDZ); if (pl < 1e-3f) return
         val fx = pageDX / pl; val fz = pageDZ / pl
         val rx = fz; val rz = -fx                       // the camera's right, along the table
-        val u = Build.HOLE_M
+        val u = Build.HOLE_M * size
         val pw = 0.15f; val ph = pw * pageAspect
         val off = Build.N * u / 2f + 0.035f + pw / 2f
         // stand on the side away from the tray (switching sides only when clearly better, so it doesn't hop)
@@ -296,7 +303,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
 
     private fun computeBuildM() {
         System.arraycopy(tableM, 0, buildM, 0, 16)
-        val u = Build.HOLE_M
+        val u = Build.HOLE_M * size
         Matrix.scaleM(buildM, 0, u, u, u)
         Matrix.translateM(buildM, 0, -Build.N / 2f + shakeX, 0f, -Build.N / 2f + shakeZ)
         // the ramp test: the base tilts about its right edge (its left side lifts), as the physics' gravity leans
@@ -1471,6 +1478,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         val WATER = floatArrayOf(0.16f, 0.42f, 0.78f)
         val IRON = floatArrayOf(0.20f, 0.20f, 0.22f)
         const val ZOOM_MAX = 3f
+        const val SIZE_MIN = 0.5f; const val SIZE_MAX = 6f
         val TYRE = floatArrayOf(0.24f, 0.25f, 0.27f)
         val BRACKET = floatArrayOf(0.62f, 0.66f, 0.62f)
         val AXLE_STEEL = floatArrayOf(0.82f, 0.84f, 0.88f)

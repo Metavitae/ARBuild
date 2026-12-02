@@ -287,9 +287,18 @@ class GameActivity : Activity() {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean { stage?.zoomBy(d.scaleFactor); return true }
             override fun onScaleEnd(d: ScaleGestureDetector) {
-                val z = stage?.zoom ?: 1f
-                hintText(if (z > 1.05f) T("Zoom ×%.1f · pinch in to go back".format(z), "Zoom ×%.1f · pellizca para volver".format(z)) else null)
-                diary("zoom ×%.1f".format(z))
+                val st = stage ?: return
+                if (arOn) {
+                    // 0.8.5: the model grows and shrinks on the table
+                    val cm = st.baseCm
+                    lastHint = -1
+                    hintText(T("Model size: base %.0f cm wide · pinch out to grow it, in to shrink it".format(cm), "Tamaño del modelo: base de %.0f cm · separa los dedos para agrandarlo, júntalos para achicarlo".format(cm)))
+                    diary("model size ×%.2f (base %.0f cm)".format(st.size, cm))
+                } else {
+                    val z = st.zoom
+                    hintText(if (z > 1.05f) T("Zoom ×%.1f · pinch in to go back".format(z), "Zoom ×%.1f · pellizca para volver".format(z)) else null)
+                    diary("zoom ×%.1f".format(z))
+                }
             }
         })
     }
@@ -415,7 +424,7 @@ class GameActivity : Activity() {
                 H_SEARCH -> T("Point at a table and move the phone slowly", "Apunta a una mesa y mueve el teléfono despacio")
                 H_TAP_BASE -> T("Tap to put the metal base here", "Toca para poner la base de metal aquí")
                 H_LOST -> T("Lost the table: point back at it", "Se perdió la mesa: apunta de nuevo")
-                H_TOO_CLOSE -> T("Too close for the camera: step back a little. Pinch to look closer.", "Demasiado cerca para la cámara: aléjate un poco. Pellizca para ver de cerca.")
+                H_TOO_CLOSE -> T("Too close for the camera: step back a little. Pinch out to make the model bigger instead.", "Demasiado cerca para la cámara: aléjate un poco. Separa los dedos para agrandar el modelo.")
                 H_NO_ROOM -> T("No room there for this piece", "No cabe esta pieza ahí")
                 H_NO_BOLT -> T("Nothing to bolt to there: tap where two pieces touch", "Nada que atornillar ahí: toca donde se tocan dos piezas")
                 H_SLIDE -> T("Slide from this hole to where it should end", "Desliza de este agujero hasta donde debe terminar")
@@ -999,7 +1008,8 @@ class GameActivity : Activity() {
         val lines = mutableListOf<String>()
         if (arOn) lines += T("Point at a table and tap: the metal base lands there. Walk around it.", "Apunta a una mesa y toca: la base de metal aparece ahí. Camina a su alrededor.")
         else lines += T("Drag empty space to walk around the workbench.", "Arrastra el espacio vacío para rodear el banco de trabajo.")
-        lines += T("Pinch with two fingers to look closer. Keep the phone back a little: up close the camera loses the table.", "Pellizca con dos dedos para ver de cerca. Mantén el teléfono un poco lejos: muy cerca la cámara pierde la mesa.")
+        lines += if (arOn) T("Pinch with two fingers to make the model bigger or smaller on your table. Keep the phone back a little: up close the camera loses the table.", "Pellizca con dos dedos para hacer el modelo más grande o más chico sobre tu mesa. Mantén el teléfono un poco lejos: muy cerca la cámara pierde la mesa.")
+            else T("Pinch with two fingers to look closer.", "Pellizca con dos dedos para ver de cerca.")
         lines += T("Pick a piece, touch a hole and slide to where it should end: a see-through piece follows your finger. A beam is as long as your slide; slide back past the start and it grows the other way too, so the hole you touched can be in its middle. Lift to fix it. Wheels and brackets: just tap, ↻ turns them.", "Elige una pieza, toca un agujero y desliza hasta donde debe terminar: una pieza transparente sigue tu dedo. Una viga mide lo que deslizas; si regresas más allá del inicio crece también hacia el otro lado, así el agujero que tocaste puede quedar en medio. Suelta para fijarla. Ruedas y escuadras: solo toca, ↻ las gira.")
         lines += T("Move (✥): touch a placed piece and slide it somewhere else; its bolts come out. Erase (✕): tap a piece to take it off. Undo brings things back.", "Mover (✥): toca una pieza y deslízala a otro lugar; sus pernos salen. Borrar (✕): toca una pieza para quitarla. Deshacer regresa las cosas.")
         lines += T("In a kit you place every piece and bolt yourself, one at a time. The green one shows the manual's next step: when yours matches, the step ticks off. Put the first piece on any hole and the whole model follows it.", "En un kit pones cada pieza y cada perno tú mismo, uno por uno. La verde muestra el siguiente paso: cuando la tuya coincide, el paso se marca. Pon la primera pieza en cualquier agujero y todo el modelo la sigue.")
