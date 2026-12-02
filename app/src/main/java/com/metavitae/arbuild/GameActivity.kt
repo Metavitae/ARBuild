@@ -33,6 +33,7 @@ import com.metavitae.arbuild.engine.Build
 import com.metavitae.arbuild.engine.Kind
 import com.metavitae.arbuild.engine.Kit
 import com.metavitae.arbuild.engine.KitSet
+import com.metavitae.arbuild.engine.KitStep
 import com.metavitae.arbuild.engine.Mission
 import com.metavitae.arbuild.engine.Rung
 import com.metavitae.arbuild.engine.TestKind
@@ -71,6 +72,8 @@ class GameActivity : Activity() {
     private lateinit var tools: LinearLayout
     private lateinit var turnBtn: TextView
     private lateinit var resetBtn: TextView
+    private lateinit var tipBtn: TextView
+    private lateinit var bookBtn: TextView
     private lateinit var testBtn: TextView
     private lateinit var liftBtn: TextView
     private lateinit var copyBtn: TextView
@@ -211,12 +214,15 @@ class GameActivity : Activity() {
         val undoBtn = chip(T("Undo", "Deshacer")) { stage?.doUndo() }
         // 0.8.0 (founder 12-01: "a reset button for each build"): clears this build only; Undo brings it back
         resetBtn = chip(T("↺ Reset", "↺ Reiniciar")) { stage?.resetBuild() }
+        // 0.8.6: while moving a beam: stand it up or lay it down; in a kit: the step-by-step manual booklet
+        tipBtn = chip(T("⤒ Stand up / lay down", "⤒ Parar / acostar")) { stage?.tipCarry() }.apply { visibility = View.GONE }
+        bookBtn = chip(T("📖 Manual", "📖 Manual")) { kit?.let { k -> openBook(k, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) } }.apply { visibility = View.GONE }
         testBtn = chip(T("Shake test", "Prueba de sacudida"), main = true) { if (!physicsOk) hintText(T("Physics could not start on this phone", "La física no pudo iniciar en este teléfono")) else stage?.startTest() }
         // 0.6.1: lift the group built on the side tray (shown when the tray has pieces); while carrying it says "Put back"
         liftBtn = chip(T("Lift group", "Levantar grupo")) { if (stage?.carrying == true) stage?.putBack() else stage?.lift() }.apply { visibility = View.GONE }
         // 0.7.0: carry a copy of the tray's group; the group stays on the tray for the next one (founder 12-01)
         copyBtn = chip(T("Copy group", "Copiar grupo")) { stage?.lift(copy = true) }.apply { visibility = View.GONE }
-        for (v in listOf(turnBtn, undoBtn, resetBtn, liftBtn, copyBtn, testBtn)) { v.setPadding(dp(11), dp(9), dp(11), dp(9)); v.textSize = 13f; v.maxLines = 1; row2.addView(v, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), 0, dp(3), 0) }) }
+        for (v in listOf(bookBtn, turnBtn, tipBtn, undoBtn, resetBtn, liftBtn, copyBtn, testBtn)) { v.setPadding(dp(11), dp(9), dp(11), dp(9)); v.textSize = 13f; v.maxLines = 1; row2.addView(v, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), 0, dp(3), 0) }) }
         bottom.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(row2, FrameLayout.LayoutParams(-2, -2)) })
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(8), 0, dp(8), dp(12)) })
 
@@ -275,6 +281,7 @@ class GameActivity : Activity() {
     /** 0.8.4: the phone's Back closes an open card (help, menu, kit card) instead of leaving the game */
     @Deprecated("Activity back handling")
     override fun onBackPressed() {
+        if (bookPage >= 0) { closeBook(); return }
         if (::card.isInitialized && card.visibility == View.VISIBLE) { card.visibility = View.GONE; return }
         @Suppress("DEPRECATION") super.onBackPressed()
     }
@@ -350,6 +357,7 @@ class GameActivity : Activity() {
         fillTools()
         s?.let { st -> st.trayOn = groupsLearned() || kit?.usesTray == true }; styleTools()
         updateTurn()
+        if (::bookBtn.isInitialized) bookBtn.visibility = if (kit != null) View.VISIBLE else View.GONE
     }
     private fun labelOf(k: Kind?) = when (k) {
         Kind.BEAM3 -> T("Short beam", "Viga corta"); Kind.BEAM5, Kind.BEAM -> T("Beam", "Viga"); Kind.BEAM9 -> T("Long beam", "Viga larga")
@@ -484,6 +492,7 @@ class GameActivity : Activity() {
     fun onCarry(c: Boolean) = runOnUiThread {
         liftBtn.text = if (c) T("Put back", "Regresar") else T("Lift group", "Levantar grupo")
         if (c) copyBtn.visibility = View.GONE
+        tipBtn.visibility = if (c && stage?.carryTippable == true) View.VISIBLE else View.GONE
         turnBtn.text = if (c) T("↻ Turn group", "↻ Girar grupo") else turnBtn.text
         turnBtn.alpha = 1f; if (c) turnBtn.visibility = View.VISIBLE
         if (c) hintText(T("Slide over the model: the group follows your finger. Lift your finger to set it down, then bolt it on.", "Desliza sobre el modelo: el grupo sigue tu dedo. Suelta para dejarlo y luego atorníllalo."))
@@ -578,8 +587,8 @@ class GameActivity : Activity() {
             card.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         val k = kit
-        if (k != null) row(T("Manual", "Manual"), T("The pages stand beside your model", "Las páginas aparecen junto a tu modelo")) {
-            card.visibility = View.GONE; showManual(k, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) }
+        if (k != null) row(T("📖 Manual", "📖 Manual"), T("Step by step, page by page", "Paso a paso, página por página")) {
+            card.visibility = View.GONE; openBook(k, if (stage?.kitGuided == true) (stage?.kitStep ?: 0) + 1 else 0) }
         row(T("Missions", "Misiones"), T("Mission ${mission.number} · ${mission.title}", "Misión ${mission.number} · ${mission.titleEs}")) { showMissions() }
         row(T("Kits", "Kits"), T("Build a known model, with a manual if you want", "Arma un modelo conocido, con manual si quieres")) { showKits() }
         if (arOn) row(T("Move base", "Mover base"), T("Put the base somewhere else", "Pon la base en otro lugar")) { card.visibility = View.GONE; stage?.moveBase() }
@@ -768,8 +777,85 @@ class GameActivity : Activity() {
         card.addView(partsList(k))
         card.addView(text(T("Build it your way, anywhere on the base. The test scores how alike it is and whether it holds. The manual is there if you need it.", "Ármalo a tu manera, en cualquier parte de la base. La prueba puntúa cuánto se parece y si aguanta. El manual está si lo necesitas."), 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(12)) })
         card.addView(button(T("Build it", "Armarlo")) { card.visibility = View.GONE })
-        card.addView(text(T("Manual", "Manual"), 14f, BRASS).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; showManual(k, 0) } })
+        card.addView(text(T("Manual", "Manual"), 14f, BRASS).apply { setPadding(0, dp(14), 0, 0); setOnClickListener { card.visibility = View.GONE; openBook(k, 0) } })
         card.visibility = View.VISIBLE
+    }
+    // ---------------------------------------------------------------- 0.8.6: the manual booklet
+    // founder 12-01: "an option to use a manual like those of Ikea and Lego to set up each step of these kits".
+    // A full-screen booklet: a parts page, then one page per step: the step's number, the parts it takes, where it goes
+    // (base, side tray, or group onto the model), a big drawing of the model so far with the new part picked out, and one
+    // plain line. Swipe or ‹ › to turn pages; it opens at the step you're on.
+    private var bookPage = -1
+    private var book: FrameLayout? = null
+    private fun openBook(k: Kit, page: Int) {
+        val n = k.steps.size; val pg = page.coerceIn(0, n)
+        if (bookPage < 0) diary("kit ${k.id}: manual booklet opened at page $pg")
+        bookPage = pg; closeManual(); card.visibility = View.GONE
+        val bk = book ?: FrameLayout(this).also { b -> book = b; b.isClickable = true; root.addView(b, FrameLayout.LayoutParams(-1, -1)) }
+        bk.removeAllViews(); bk.visibility = View.VISIBLE
+        bk.background = android.graphics.drawable.ColorDrawable(Color.rgb(14, 17, 24))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(36), dp(18), dp(20)) }
+        // top: title and close
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text(T("Manual · ${k.title}", "Manual · ${k.titleEs}"), 16f, BRASS).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(chip(T("✕ Close", "✕ Cerrar")) { closeBook() })
+        col.addView(top)
+        val here = stage?.kitGuided == true && (stage?.kitStep ?: -1) + 1 == pg
+        if (pg == 0) {
+            col.addView(text(T("Parts", "Piezas"), 26f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(14), 0, dp(6)) })
+            col.addView(partsList(k), LinearLayout.LayoutParams(-1, -2))
+            col.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
+            col.addView(text(T("What you'll build. Turn the page for step 1.", "Lo que vas a armar. Da vuelta a la página para el paso 1."), 14f, Color.argb(200, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+        } else {
+            val st = k.steps[pg - 1]
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
+            head.addView(text("$pg", 44f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+            // the parts box, like a Lego callout
+            val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)); background = round(Color.argb(60, 150, 190, 230), Color.argb(140, 150, 190, 230), 12) }
+            box.addView(text(if (st.piece != null || st.attach != null) "1×" else "${st.bolts.size}×", 20f, BRASS).apply { setPadding(0, 0, dp(8), 0) })
+            box.addView(PartIcon().apply { show(if (st.attach != null) ICON_GROUP else if (st.piece == null) ICON_BOLT else ICON_PIECE, st.piece?.kind, st.piece?.takeIf { it.kind.isBeam }?.cellCount ?: 0) }, LinearLayout.LayoutParams(dp(96), dp(40)))
+            head.addView(box, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) })
+            head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            head.addView(WhereIcon().apply { show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL) }, LinearLayout.LayoutParams(dp(76), dp(42)))
+            col.addView(head)
+            if (here) col.addView(text(T("● You are here", "● Estás aquí"), 13f, Color.rgb(120, 220, 140)).apply { gravity = Gravity.START; setPadding(0, dp(6), 0, 0) })
+            col.addView(IsoPicture().apply { scene = manualScene(k, pg - 1) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+            col.addView(text(stepWords(st), 16f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        // bottom: turn pages
+        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, 0) }
+        nav.addView(chip(T("‹ Back", "‹ Atrás")) { turnBook(k, -1) }.apply { alpha = if (pg > 0) 1f else 0.35f; textSize = 16f; setPadding(dp(18), dp(12), dp(18), dp(12)) })
+        nav.addView(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 15f, Color.argb(200, 255, 255, 255)), LinearLayout.LayoutParams(0, -2, 1f))
+        nav.addView(chip(if (pg < n) T("Next ›", "Siguiente ›") else T("Build ›", "Armar ›"), main = true) { if (pg < n) turnBook(k, 1) else closeBook() }.apply { textSize = 16f; setPadding(dp(18), dp(12), dp(18), dp(12)) })
+        col.addView(nav)
+        bk.addView(col, FrameLayout.LayoutParams(-1, -1))
+        // swipe to turn pages
+        var sx = 0f
+        bk.setOnTouchListener { _, e ->
+            when (e.actionMasked) { MotionEvent.ACTION_DOWN -> sx = e.x
+                MotionEvent.ACTION_UP -> { val d = e.x - sx; if (kotlin.math.abs(d) > dp(60)) turnBook(k, if (d < 0) 1 else -1) } }
+            true
+        }
+    }
+    private fun turnBook(k: Kit, dir: Int) {
+        val to = bookPage + dir
+        if (to < 0 || to > k.steps.size) { sfx.play(Sfx.TICK, 0.7f, 0.2f); return }
+        sfx.play(Sfx.TICK, if (dir > 0) 1.3f else 1.1f, 0.3f); openBook(k, to)
+    }
+    private fun closeBook() { if (bookPage < 0) return; bookPage = -1; book?.visibility = View.GONE; book?.removeAllViews() }
+    /** one plain line per step, under the drawing */
+    private fun stepWords(st: KitStep): String {
+        val p = st.piece
+        return when {
+            st.attach != null -> T("Lift the group from the side tray (“Lift group”) and set it on the model where the drawing shows. Then bolt it on.", "Levanta el grupo de la bandeja (“Levantar grupo”) y ponlo en el modelo donde muestra el dibujo. Luego atorníllalo.")
+            p == null -> T("${st.bolts.size} bolt${if (st.bolts.size > 1) "s" else ""}: pick Bolt and tap each brass dot in the drawing, where the pieces meet.", "${st.bolts.size} perno(s): elige Perno y toca cada punto de latón del dibujo, donde se juntan las piezas.")
+            else -> {
+                val where = if (st.onTray) T(" on the side tray", " en la bandeja") else T(" on the model", " en el modelo")
+                val how = if (p.end != null && p.size[1] > 1) T(", standing up (slide upward)", ", de pie (desliza hacia arriba)") else if (p.end != null) T(", lying flat", ", acostada") else ""
+                if (p.kind.isBeam) T("A ${p.cellCount}-hole beam$how$where.", "Una viga de ${p.cellCount} agujeros$how$where.")
+                else T("${labelOf(p.kind)}$where, as in the drawing.", "${labelOf(p.kind)}$where, como en el dibujo.")
+            }
+        }
     }
     /** 0.7.0: the manual is a page standing in the room beside the model, turning to face you (founder 12-01) */
     private fun showManual(k: Kit, page: Int) {

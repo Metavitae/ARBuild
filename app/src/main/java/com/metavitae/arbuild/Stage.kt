@@ -617,6 +617,20 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
         a.onCarry(true)
     }
     fun putBack() = post { if (carry == null) return@post; carrySnap?.let { if (carryMode != CARRY_TRAY) { restoreSnap(it); return@post } }; carry = null; carryOff = null; carryMeshes = emptyList(); a.sound(Sfx.TICK, 0.9f, 0.4f); a.onCarry(false) }
+    /** 0.8.6 (founder 12-01: "I can move a piece but I can't set it up or down"): a carried beam or axle stands up or lies down */
+    val carryTippable get() = carry?.pieces?.singleOrNull()?.end != null && carryMode != CARRY_TRAY
+    fun tipCarry() = post {
+        val g = carry ?: return@post
+        val p = g.pieces.singleOrNull() ?: return@post
+        if (p.end == null) return@post
+        val n = p.cellCount; val up = p.size[1] > 1
+        val ne = if (up) intArrayOf(p.lo[0] + n - 1, p.lo[1], p.lo[2]) else intArrayOf(p.lo[0], p.lo[1] + n - 1, p.lo[2])
+        carry = Group(listOf(Piece(p.id, p.kind, p.lo[0], p.lo[1], p.lo[2], if (up) Axis.X else Axis.Y, p.flip, ne)), emptyList())
+        carryOff = null; carryMeshes = emptyList()
+        carryCell?.let { aimAt(it) }
+        a.sound(Sfx.TICK, 1.2f, 0.4f)
+        a.diary("moving piece: " + if (up) "laid down" else "stood up")
+    }
     fun turnCarry() = post {
         val g = carry ?: return@post
         carry = g.turned(); carryOff = null; carryMeshes = emptyList()
