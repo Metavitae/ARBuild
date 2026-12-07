@@ -11,7 +11,7 @@ canvas{display:block}
 <script src="three.min.js"></script>
 <script>
 // "Kithe presents Tinkerbolt" (founder picked "Blueprint comes alive", 2026-12-07):
-// a blue plan sheet unrolls, white lines draw a bolt, the lines become real steel beams and a bolt that clicks in,
+// a blue plan sheet unrolls, Kithe's K is pencilled on it and pops up as the solid logo, white lines draw a bolt, the lines become real steel beams and a bolt that clicks in,
 // then TINKERBOLT is stamped on the plan like a seal. Music: real clarinet, double bass, claves, timpani (CC0).
 const Q = new URLSearchParams(location.search);
 const ES = Q.get('es') === '1', MUTE = Q.get('mute') === '1', CALM = Q.get('calm') === '1';
@@ -22,6 +22,7 @@ const BLUE = '#1c4d94', PAPER = '#1a4688', BRASS = '#e8b65a';
 const SCORE = [];
 const n = (t, i, m, v) => SCORE.push([t, i, m, v]);
 n(0.15, 'whoosh', 0, 0.55);
+n(0.95, 'claves', 7, 0.5); n(1.4, 'tri', 0, 0.4);   // Kithe's K pops up, lands
 // the pencil draws: bouncy clarinet over a walking bass
 [[1.0,76],[1.25,74],[1.5,72],[1.75,76],[2.0,79],[2.25,77],[2.5,76],[2.75,72],[3.0,74]].forEach(([t,m]) => n(t, 'clar', m, 0.62));
 [[1.0,36],[1.5,31],[2.0,36],[2.5,31],[3.0,29],[3.5,33],[4.0,31],[4.5,31]].forEach(([t,m]) => n(t, 'bass', m, 0.85));
@@ -80,6 +81,50 @@ for (let i = 0; i < 5; i++) seg(2.5 + i * 0.07, 0.07, [[82, 92 + 14 * i],[118, 1
 seg(2.85, 0.2, [[150,46],[150,162]], 4, BRASS); seg(2.85, 0.05, [[145,46],[155,46]], 4, BRASS); seg(3.0, 0.05, [[145,162],[155,162]], 4, BRASS);
 seg(2.9, 0.2, [[60,176],[140,176]], 4, BRASS); seg(2.9, 0.05, [[60,171],[60,181]], 4, BRASS); seg(3.05, 0.05, [[140,171],[140,181]], 4, BRASS);
 
+// ---------------------------------------------------------------- Kithe's K: the four logo shapes, its own colours
+// (same shapes as every Kithe opening). Pencilled on the plan at 0.5 s, then it pops up off the paper as a solid 3D K.
+const KS = 200, kx = v => (v - 512) / KS, ky = v => (511.5 - v) / KS;
+function slab(x0, y0, x1, y1, c) { const s = new THREE.Shape(); s.moveTo(x0 + c.tl, y1); s.lineTo(x1 - c.tr, y1); if (c.tr) s.quadraticCurveTo(x1, y1, x1, y1 - c.tr);
+  s.lineTo(x1, y0 + c.br); if (c.br) s.quadraticCurveTo(x1, y0, x1 - c.br, y0); s.lineTo(x0 + c.bl, y0); if (c.bl) s.quadraticCurveTo(x0, y0, x0, y0 + c.bl);
+  s.lineTo(x0, y1 - c.tl); if (c.tl) s.quadraticCurveTo(x0, y1, x0 + c.tl, y1); return s; }
+function leaf(tip, corner, c1, c2) { const s = new THREE.Shape(); s.moveTo(tip[0], tip[1]); s.quadraticCurveTo(c1[0], c1[1], corner[0], corner[1]); s.quadraticCurveTo(c2[0], c2[1], tip[0], tip[1]); return s; }
+const KL = kx(360), KM = kx(468), KT = ky(363), KB = ky(660), KP = kx(668), rr = 70 / KS, rb = 55 / KS, rs = 8 / KS;
+const KPARTS = [
+  [slab(KL, 0, KM, KT, { tl: rs, tr: rr, br: 0, bl: 0 }), '#2c8b9c'],
+  [slab(KL, KB, KM, 0, { tl: 0, tr: 0, br: rr, bl: rb }), '#1b5c7d'],
+  [leaf([KM, 0], [KP, KT], [KP, 0], [KM, KT]), '#35b77e'],
+  [leaf([KM, 0], [KP, KB], [KP, 0], [KM, KB]), '#2c8f73'],
+];
+const KCX = (KL + KP) / 2, KCY = (KT + KB) / 2;
+const KPX = 450, KPY = 128, KPXU = 102;               // where the K sits on the plan (canvas px) and px per K unit
+const KSCALE = KPXU * SW / 900;                      // K units -> world
+const kOutline = KPARTS.map(([sh]) => sh.getPoints(24).map(v => [KPX + (v.x - KCX) * KPXU, KPY - (v.y - KCY) * KPXU]));
+function drawKOutline(t) {
+  if (t < 0.5) return;
+  const p = Math.min(1, (t - 0.5) / 0.45), fade = t < 1.0 ? 1 : Math.max(0.22, 1 - (t - 1.0) / 0.3);
+  g.save(); g.globalAlpha = fade; g.strokeStyle = '#ffffff'; g.lineWidth = 4; g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const pts of kOutline) { const n = Math.max(2, Math.ceil(pts.length * p)); g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < n; i++) g.lineTo(pts[i][0], pts[i][1]); if (p >= 1) g.closePath(); g.stroke(); }
+  g.restore();
+}
+const kGroup = new THREE.Group(), kInner = new THREE.Group(); kGroup.add(kInner); scene.add(kGroup);
+KPARTS.forEach(([sh, col]) => {
+  const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.16, bevelEnabled: true, bevelThickness: 0.025, bevelSize: 0.025, bevelSegments: 2, curveSegments: 20 });
+  geo.translate(-KCX, -KCY, 0);
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: col, roughness: 0.45, metalness: 0.1 })); m.castShadow = true; kInner.add(m);
+});
+kInner.rotation.x = -Math.PI / 2;                    // lying on the plan, face up
+kGroup.scale.setScalar(KSCALE);
+const KZ = -SH / 2 + KPY / 1200 * SH;
+function placeK(t) {
+  const p = (t - 0.95) / 0.45;                       // pops up 0.95-1.4 s: out of the paper, a hop and a turn, lands on its drawing
+  kGroup.visible = p > 0;
+  if (!kGroup.visible) return;
+  const e = back(p), q = Math.min(1, p);
+  kGroup.position.set(0, 0.01 + Math.sin(q * Math.PI) * 0.55, KZ);
+  kGroup.rotation.y = (1 - ease(q)) * Math.PI * 2;
+  kGroup.scale.setScalar(KSCALE * Math.max(0.01, e));
+}
+
 function font(px) { return px + 'px draft, "Comic Sans MS", cursive'; }
 let stampT = -1;
 function paint(t) {
@@ -88,10 +133,12 @@ function paint(t) {
   for (let x = 0; x <= 900; x += 30) { g.strokeStyle = x % 150 ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.16)'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 1200); g.stroke(); }
   for (let y = 0; y <= 1200; y += 30) { g.strokeStyle = y % 150 ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.16)'; g.beginPath(); g.moveTo(0, y); g.lineTo(900, y); g.stroke(); }
   g.strokeStyle = 'rgba(255,255,255,.8)'; g.lineWidth = 4; g.strokeRect(28, 28, 844, 1144);
-  // KITHE PRESENTS, hand-lettered at the top
+  // KITHE PRESENTS, hand-lettered under Kithe's K
   const a = Math.min(1, Math.max(0, (t - 0.7) / 0.4));
   g.globalAlpha = a; g.fillStyle = WH; g.font = font(46); g.textAlign = 'center';
-  g.fillText(ES ? 'KITHE PRESENTA' : 'KITHE PRESENTS', 450, 120); g.globalAlpha = 1;
+  g.fillText(ES ? 'KITHE PRESENTA' : 'KITHE PRESENTS', 450, 268); g.globalAlpha = 1;
+  // Kithe's K, pencilled in white before it pops up off the paper
+  drawKOutline(t);
   // the drawing: once the parts lift off (3.1 s) it stays as a faint plan under them
   const ghost = t < 3.1 ? 1 : Math.max(0.25, 1 - (t - 3.1) / 0.6);
   g.lineCap = 'round'; g.lineJoin = 'round';
@@ -146,6 +193,7 @@ const end9 = new THREE.Vector3(JX, Y0, JZ + 4 * CELL), end5 = new THREE.Vector3(
 const ease = (x) => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(1 - x, 3);
 const back = (x) => { x = Math.min(1, Math.max(0, x)); const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
 function place(t) {
+  placeK(t);
   // the sheet unrolls from the top (0.15-1.0 s)
   const u = ease((t - 0.15) / 0.85);
   sheetPivot.scale.z = Math.max(0.002, u); sheet.position.z = SH / 2;
