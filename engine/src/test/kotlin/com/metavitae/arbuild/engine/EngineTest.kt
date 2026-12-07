@@ -482,4 +482,39 @@ class EngineTest {
         println("spring: fell=${v.fell}")
         assertTrue("the frame stands with the spring on it", v.fell.none { b.piece(it)?.kind != Kind.WEIGHT })
     }
+
+    /** towers on both banks, a road hung across the river on [strings] strings */
+    private fun ropeBridge(b: Build, strings: Boolean = true, pier: Boolean = false) {
+        for (x in intArrayOf(1, 10)) for (z in intArrayOf(4, 7)) b.placeBeam(x, 1, z, Axis.Y, 9)!!
+        for (x in intArrayOf(1, 10)) b.placeBeam(x, 1, 5, Axis.Z, 2)!!            // foot rails lock each tower's legs
+        for (x in intArrayOf(1, 10)) b.placeBeam(x, 10, 4, Axis.Z, 4)!!           // tower tops
+        b.boltAllTouching()
+        val r1 = b.placeBeam(3, 5, 5, Axis.X, 6)!!; val r2 = b.placeBeam(3, 5, 6, Axis.X, 6)!!
+        // cross rails under both ends lock the road into one piece (they hang with it)
+        val c1 = b.placeBeam(3, 4, 5, Axis.Z, 2)!!; val c2 = b.placeBeam(8, 4, 5, Axis.Z, 2)!!
+        for (c in listOf(c1, c2)) for (r in listOf(r1, r2)) b.bolts.add(Bolt(r.id, c.id, c.x, 5, r.z, c.x, 4, r.z))
+        if (pier) { val pr = b.placeBeam(3, 1, 5, Axis.Y, 3)!!; b.bolts.add(Bolt(pr.id, c1.id, 3, 3, 5, 3, 4, 5)) }
+        // strings from the road's top corners out to the tower tops, splayed front and back so it can't roll over
+        if (strings) for ((a, c) in listOf(intArrayOf(3, 5, 5) to intArrayOf(1, 10, 4), intArrayOf(3, 5, 6) to intArrayOf(1, 10, 7),
+                intArrayOf(8, 5, 5) to intArrayOf(10, 10, 4), intArrayOf(8, 5, 6) to intArrayOf(10, 10, 7)))
+            assertNotNull("string ${a.toList()} to ${c.toList()}", b.placePiece(b.cordProposal(Kind.STRING, a, c) ?: error("no string ${a.toList()}")))
+    }
+
+    @Test fun ropeBridgeHangsAndHolds() {
+        val b = Build(); ropeBridge(b)
+        println("rope: missing=" + Mission.ROPEBRIDGE.missing(b) + " road=" + RopeBridge.roadIds(b) + " hangers=" + RopeBridge.hangers(b))
+        assertNull(Mission.ROPEBRIDGE.missing(b))
+        val sim = Sim(b, Mission.ROPEBRIDGE.load(b), TestKind.HANG); val v = sim.runAll()
+        println("rope: fell=${v.fell} held=${v.loadHeld} moved " + b.pieces.filter { it.id != 0 && !it.kind.cord }.joinToString { "#${it.id} %.2f".format(sim.movement(it.id)[0]) }); sim.close()
+        assertTrue(v.stood)
+    }
+
+    @Test fun ropeBridgeRules() {
+        val a = Build(); ropeBridge(a, strings = false)
+        assertEquals("no strings: the road falls into the river", false, Sim(a, Mission.ROPEBRIDGE.load(a), TestKind.HANG).let { val v = it.runAll(); it.close(); v.stood })
+        assertNotNull(Mission.ROPEBRIDGE.missing(a))
+        val p = Build(); ropeBridge(p, pier = true)
+        assertTrue("a pier bolted to the road is not hanging", RopeBridge.bolted(p))
+        assertTrue(Mission.ROPEBRIDGE.river && Mission.BRIDGE.river && !Mission.CRANE.river)
+    }
 }

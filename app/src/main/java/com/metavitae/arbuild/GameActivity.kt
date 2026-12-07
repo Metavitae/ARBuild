@@ -396,7 +396,7 @@ class GameActivity : Activity() {
         Kind.PULLEY -> T("Pulley", "Polea"); Kind.STRING -> T("String", "Cuerda"); Kind.SPRING -> T("Spring", "Resorte"); Kind.WEIGHT -> T("Iron block", "Bloque de hierro")
         else -> k?.label ?: ""
     }
-    private fun testLabel(t: TestKind) = when (t) { TestKind.PUSH -> T("Push test", "Prueba de empujón"); TestKind.LIFT -> T("Raise test", "Prueba de levantar"); TestKind.RAMP -> T("Ramp test", "Prueba de rampa"); TestKind.HOIST -> T("Winch test", "Prueba del torno"); else -> T("Shake test", "Prueba de sacudida") }
+    private fun testLabel(t: TestKind) = when (t) { TestKind.PUSH -> T("Push test", "Prueba de empujón"); TestKind.LIFT -> T("Raise test", "Prueba de levantar"); TestKind.RAMP -> T("Ramp test", "Prueba de rampa"); TestKind.HOIST -> T("Winch test", "Prueba del torno"); TestKind.HANG -> T("Weight test", "Prueba de peso"); else -> T("Shake test", "Prueba de sacudida") }
 
     private fun pickTool(k: Kind?) {
         val s = stage ?: return
@@ -543,7 +543,7 @@ class GameActivity : Activity() {
     }
     fun onTestStarted() = runOnUiThread {
         guide(G_TEST); testBtn.alpha = 0.4f
-        hintText(when (kit?.test ?: mission.test) { TestKind.PUSH -> T("Push!", "¡Empujón!"); TestKind.RAMP -> T("Tilting the table…", "Inclinando la mesa…"); TestKind.LIFT -> T("Winching it open…", "Abriendo con el torno…"); TestKind.HOIST -> T("Winding the string in…", "Enrollando la cuerda…"); else -> T("Shaking the table…", "Sacudiendo la mesa…") })
+        hintText(when (kit?.test ?: mission.test) { TestKind.PUSH -> T("Push!", "¡Empujón!"); TestKind.RAMP -> T("Tilting the table…", "Inclinando la mesa…"); TestKind.LIFT -> T("Winching it open…", "Abriendo con el torno…"); TestKind.HOIST -> T("Winding the string in…", "Enrollando la cuerda…"); TestKind.HANG -> T("Setting the iron block down…", "Bajando el bloque de hierro…"); else -> T("Shaking the table…", "Sacudiendo la mesa…") })
     }
 
     fun onTestOver(v: Verdict, passed: Boolean) = runOnUiThread {
@@ -557,7 +557,7 @@ class GameActivity : Activity() {
             if (first) fillTools()
             val next = Mission.ALL.getOrNull(m.number)
             card.addView(text("★", 54f, BRASS))
-            card.addView(text(when (m) { Mission.BRIDGE -> T("It held!", "¡Aguantó!"); Mission.CART -> T("It rolled!", "¡Rodó!"); Mission.DRAWBRIDGE -> T("It opened and closed!", "¡Abrió y cerró!"); Mission.RAMP -> T("It rolled down!", "¡Bajó rodando!"); Mission.CRANE -> T("It lifted!", "¡Lo levantó!"); else -> T("It stood!", "¡Se mantuvo!") }, 22f, Color.WHITE))
+            card.addView(text(when (m) { Mission.BRIDGE -> T("It held!", "¡Aguantó!"); Mission.CART -> T("It rolled!", "¡Rodó!"); Mission.DRAWBRIDGE -> T("It opened and closed!", "¡Abrió y cerró!"); Mission.RAMP -> T("It rolled down!", "¡Bajó rodando!"); Mission.CRANE -> T("It lifted!", "¡Lo levantó!"); Mission.ROPEBRIDGE -> T("It held, hanging!", "¡Aguantó colgando!"); else -> T("It stood!", "¡Se mantuvo!") }, 22f, Color.WHITE))
             v.opened?.let { card.addView(text(T("Opened %.0f°", "Se abrió %.0f°").format(it), 13f, BRASS)) }
             v.raised?.let { card.addView(text(T("Lifted %.1f cm", "Subió %.1f cm").format(it * 1.6f), 13f, BRASS)) }
             val more = when {
@@ -604,6 +604,8 @@ class GameActivity : Activity() {
                                               else T("Keep it low and wide, with the axles near the ends, so it doesn't tip on the way down.", "Hazlo bajo y ancho, con los ejes cerca de las puntas, para que no se vuelque al bajar."))
                       else if (m == Mission.DRAWBRIDGE) (if (shut) T("The deck needs exactly one bolt at its hinge, going front to back. Two bolts lock it shut; a bolt pointing up or sideways turns the wrong way.", "El tablero necesita un solo perno en la bisagra, de frente a fondo. Dos pernos lo traban; un perno hacia arriba o de lado gira mal.")
                                                     else T("Give the far bank a solid stand at the deck's height, so it lands level. Check nothing else is loose.", "Dale a la otra orilla un soporte firme a la altura del tablero para que baje nivelado. Revisa que nada más esté suelto."))
+                      else if (m == Mission.ROPEBRIDGE) T("Tie the strings high on the road's sides, out to tall, locked posts, front and back. Hung from below its weight, the road flips; tied only on one side, it swings.", "Ata las cuerdas arriba, a los lados del camino, hasta postes altos y fijos, al frente y atrás. Colgado por debajo de su peso, el camino se voltea; atado de un solo lado, se balancea.")
+                      else if (m == Mission.CRANE) T("Make the crane's mast and arm solid (two bolts per joint, a brace), with the pulley bolted once through its hub up high.", "Haz el mástil y el brazo de la grúa sólidos (dos pernos por unión, un tirante), con la polea atornillada una vez por su centro, arriba.")
                       else if (m == Mission.BRIDGE) T("Check the orange (loose) pieces and the joints with only one bolt: they can turn. Two bolts lock a joint.", "Revisa las piezas sueltas (naranja) y las uniones con un solo perno: pueden girar. Dos pernos la fijan.")
                       else T("Loose pieces only rest on each other: bolt them, so the tower acts as one solid body.", "Las piezas sueltas solo se apoyan: atorníllalas para que la torre sea un solo cuerpo sólido.")
             card.addView(text(why + tip, 14f, Color.argb(220, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
@@ -996,7 +998,7 @@ class GameActivity : Activity() {
         diary("kit ${k.id} scored: $pct% alike · " + (if (held) "held" else "did not hold") + " · $stars stars · $points points" + (if (noMan) " · no manual" else ""))
         card.removeAllViews()
         card.addView(text("★".repeat(stars) + "☆".repeat(3 - stars), 40f, BRASS))
-        card.addView(text(if (held) (if (k.test == TestKind.SHAKE) T("It held!", "¡Aguantó!") else if (k.test == TestKind.HOIST) T("It lifted!", "¡Lo levantó!") else T("It rolled!", "¡Rodó!")) else (if (k.test == TestKind.SHAKE) T("It fell", "Se cayó") else T("It didn't make it", "No lo logró")), 22f, Color.WHITE))
+        card.addView(text(if (held) (if (k.test == TestKind.SHAKE || k.test == TestKind.HANG) T("It held!", "¡Aguantó!") else if (k.test == TestKind.HOIST) T("It lifted!", "¡Lo levantó!") else T("It rolled!", "¡Rodó!")) else (if (k.test == TestKind.SHAKE) T("It fell", "Se cayó") else T("It didn't make it", "No lo logró")), 22f, Color.WHITE))
         card.addView(text(T("Looks $pct% like the model", "Se parece $pct% al modelo"), 15f, Color.argb(230, 255, 255, 255)).apply { setPadding(0, dp(6), 0, 0) })
         if (noMan) card.addView(text(T("Badge: No manual", "Insignia: Sin manual"), 14f, Color.WHITE).apply { setPadding(dp(14), dp(6), dp(14), dp(6)); background = round(Color.argb(110, 232, 182, 90), BRASS, 30) },
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })

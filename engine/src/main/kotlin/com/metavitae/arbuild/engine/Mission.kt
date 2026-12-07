@@ -45,6 +45,16 @@ class Mission(
                                            else "run the string over a pulley at least ${Crane.PULLEY_MIN} holes up"
             else -> null
         }
+        "ropebridge" -> when {
+            Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
+            Bridge.road(b) == null -> if (es) "un camino plano de lado a lado del río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
+                                      else "a flat road all the way across the river, at least ${Bridge.ROAD_MIN} holes up"
+            RopeBridge.bolted(b) -> if (es) "el camino no debe ir atornillado a nada que esté en la base: debe colgar de cuerdas"
+                                    else "the road must not be bolted to anything standing on the base: it must hang from strings"
+            RopeBridge.hangers(b) < RopeBridge.HANGERS -> if (es) "${RopeBridge.HANGERS} cuerdas o más que sostengan el camino (tienes ${RopeBridge.hangers(b)})"
+                                                         else "${RopeBridge.HANGERS} or more strings holding up the road (you have ${RopeBridge.hangers(b)})"
+            else -> null
+        }
         "drawbridge" -> when {
             Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
             Bridge.road(b) == null -> if (es) "un tablero plano sobre el río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
@@ -62,9 +72,11 @@ class Mission(
     }
     fun ready(b: Build) = missing(b) == null
     /** the weight this mission puts on the build during the test, if any */
-    fun load(b: Build): Load? = if (id == "bridge") Bridge.load(b) else null
+    fun load(b: Build): Load? = if (id == "bridge" || id == "ropebridge") Bridge.load(b) else null
+    /** this mission has the blue river across its base */
+    val river get() = id == "bridge" || id == "drawbridge" || id == "ropebridge"
     /** which test this mission runs */
-    val test get() = when { id == "drawbridge" -> TestKind.LIFT; id == "ramp" -> TestKind.RAMP; id == "crane" -> TestKind.HOIST; rung == Rung.MOVABLE -> TestKind.PUSH; else -> TestKind.SHAKE }
+    val test get() = when { id == "drawbridge" -> TestKind.LIFT; id == "ramp" -> TestKind.RAMP; id == "crane" -> TestKind.HOIST; id == "ropebridge" -> TestKind.HANG; rung == Rung.MOVABLE -> TestKind.PUSH; else -> TestKind.SHAKE }
     /** what the mission puts on the base before you build (the crane's iron block); call after every reset */
     fun setup(b: Build) { if (id == "crane" && Crane.block(b) == null) Crane.putBlock(b) }
 
@@ -112,7 +124,14 @@ class Mission(
             "A string only pulls, and it pulls the same all along its length. A pulley turns that pull around a corner: pull down on one side, the load goes up on the other. The pulley's bolt carries both pulls, so the crane must be strong where the pulley hangs.",
             "Una cuerda solo jala, y jala igual en todo su largo. Una polea dobla ese jalón en una esquina: jalas hacia abajo de un lado y la carga sube del otro. El perno de la polea carga ambos jalones, así que la grúa debe ser fuerte donde cuelga la polea.",
         )
-        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE, RAMP, CRANE)
+        val ROPEBRIDGE = Mission(
+            "ropebridge", 7, Rung.TENSION, "Rope bridge", "Puente colgante",
+            "Build a flat road across the river, at least 4 holes up, that hangs from strings: no bolt may join it to anything standing on the base. Tie 4 or more strings from tall posts on the banks to the road. The iron block is set down in the middle: the road must hold it.",
+            "Construye un camino plano sobre el río, a 4 agujeros o más de altura, que cuelgue de cuerdas: ningún perno puede unirlo a algo que esté en la base. Ata 4 cuerdas o más desde postes altos en las orillas hasta el camino. El bloque de hierro se pone en medio: el camino debe aguantarlo.",
+            "Strings only pull, so a road can hang from them like a hammock. The posts carry the pull down to the ground: they must be tall, and locked so the strings can't bend them inward. Strings on both sides keep the road from swinging.",
+            "Las cuerdas solo jalan, así que un camino puede colgar de ellas como una hamaca. Los postes llevan ese jalón al suelo: deben ser altos y estar fijos para que las cuerdas no los doblen hacia dentro. Cuerdas en ambos lados evitan que el camino se balancee.",
+        )
+        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE, RAMP, CRANE, ROPEBRIDGE)
         fun byId(id: String?) = ALL.firstOrNull { it.id == id } ?: LOOKOUT
     }
 }
@@ -158,6 +177,36 @@ object Bridge {
  * The drawbridge: the same river as the bridge. The deck is whatever carries the road over the middle of the
  * river; it must hang on a front-back bolt (a pivot whose line runs along z, across the river) so it can swing up.
  */
+/** 0.9.3, Mission 7: a road across the river that hangs from strings */
+object RopeBridge {
+    const val HANGERS = 4
+    /** the pieces of the road row and everything bolted to them (not through the base) */
+    fun roadIds(b: Build): Set<Int> {
+        val r = Bridge.road(b) ?: return emptySet()
+        val start = (Bridge.RIVER_X0..Bridge.RIVER_X1).mapNotNull { b.at(it, r[0], r[1]) }.toSet()
+        val seen = HashSet(start); val todo = ArrayDeque(start)
+        while (todo.isNotEmpty()) { val id = todo.removeFirst()
+            for (bo in b.bolts) { val o = if (bo.a == id) bo.b else if (bo.b == id) bo.a else continue
+                if (o == Build.BASE_ID || o in seen) continue
+                // the road may carry plates and rails at its own height; anything reaching down to the base is a pier, not road
+                val p = b.piece(o) ?: continue
+                if (p.lo[1] < r[0] - 1) continue
+                seen += o; todo += o } }
+        return seen
+    }
+    /** a bolt joins the road to something that stands on the base (a pier or a bank post) */
+    fun bolted(b: Build): Boolean {
+        val road = roadIds(b); if (road.isEmpty()) return false
+        return b.bolts.any { bo -> (bo.a in road) != (bo.b in road) }
+    }
+    /** strings tied to the road at one end and to something else at the other */
+    fun hangers(b: Build): Int {
+        val road = roadIds(b)
+        return b.cords().count { c -> c.kind == Kind.STRING && c.points().let { pts -> val ends = listOf(pts.first(), pts.last()).map { b.at(it[0], it[1], it[2]) }
+            ends.count { it in road } == 1 } }
+    }
+}
+
 /** 0.9.2, Mission 6: the crane's iron block, the string tied to it, and the pulley it runs over */
 object Crane {
     const val PULLEY_MIN = 10          // the pulley's hub must be at least this many holes above the base

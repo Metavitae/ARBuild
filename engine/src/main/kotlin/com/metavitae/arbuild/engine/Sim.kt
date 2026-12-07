@@ -47,7 +47,8 @@ import kotlin.math.sqrt
  * holes a second for [HOIST_PULL_S] s. The block must end up at least [HOIST_RISE] holes above where it sat,
  * hanging, and the crane must not tip or break.
  */
-enum class TestKind { SHAKE, PUSH, LIFT, RAMP, HOIST }
+/** HANG (0.9.3, rope bridge): no shaking, only the iron block dropped onto the road; it must hold and settle */
+enum class TestKind { SHAKE, PUSH, LIFT, RAMP, HOIST, HANG }
 
 class Sim(private val build: Build, private val load: Load? = null, val kind: TestKind = TestKind.SHAKE) {
     companion object {

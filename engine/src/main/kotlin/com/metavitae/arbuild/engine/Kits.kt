@@ -83,8 +83,9 @@ class Kit(
         val TOOLBOX by lazy { toolbox() }
         val SKATEBOARD by lazy { skateboard() }
         val WELL by lazy { well() }
+        val SWING by lazy { swing() }
         /** one kit before each challenge, in mission order */
-        val CHALLENGE by lazy { listOf(LADDER, BENCH, WAGON, TOOLBOX, SKATEBOARD, WELL) }
+        val CHALLENGE by lazy { listOf(LADDER, BENCH, WAGON, TOOLBOX, SKATEBOARD, WELL, SWING) }
         /**
          * 0.9.0 (founder 12-07: "the experience of opening a box of legos and following a manual… each model more challenging
          * and with more pieces… we need 30 kits"): one row of 30 models, each opening when the one before it is built.
@@ -98,10 +99,10 @@ class Kit(
         /** the box of 30 */
         val BOX by lazy { MAKERS.map { it() } }
         /** 0.9.2: the Tension rung's kits come after the box (new parts: string, pulley, spring, iron block) */
-        val TENSION by lazy { listOf(WELL) }
+        val TENSION by lazy { listOf(WELL, SWING) }
         val ALL by lazy { BOX + TENSION }
         /** for the checks: every kit that can't be built, with why */
-        fun problems(): List<String> = (MAKERS + listOf<() -> Kit>(::well)).mapIndexedNotNull { i, m -> runCatching { m() }.exceptionOrNull()?.let { "#${i + 1}: ${it.message}" } }
+        fun problems(): List<String> = (MAKERS + listOf<() -> Kit>(::well, ::swing)).mapIndexedNotNull { i, m -> runCatching { m() }.exceptionOrNull()?.let { "#${i + 1}: ${it.message}" } }
         fun byId(id: String?) = ALL.firstOrNull { it.id == id }
         fun forMission(m: Mission) = CHALLENGE.firstOrNull { it.forMission == m.id }
 
@@ -618,6 +619,29 @@ class Kit(
                 "The string runs from the iron block up over the pulley and down to the post. Wind it in and the block rises: the pulley turns your pull around the corner.",
                 "La cuerda va del bloque de hierro, sube por la polea y baja al poste. Al enrollarla, el bloque sube: la polea dobla tu jalón en la esquina.",
                 TestKind.HOIST, steps.toList(), forMission = "crane")
+        }
+
+        /**
+         * 0.9.3, before the Rope bridge: a porch swing. A locked frame with a top bar; a seat (a beam with a plate on it)
+         * hangs from the bar on two strings, touching nothing else. Teaches that strings can hold a part up.
+         */
+        private fun swing() = Maker().run {
+            val p1 = bm(9, Axis.Y, 2, 1, 5); bolt(p1, base)
+            val p2 = bm(9, Axis.Y, 10, 1, 5); bolt(p2, base)
+            val rail = bm(9, Axis.X, 2, 1, 6); bolt(rail, base, p1, p2)
+            val bar = bm(9, Axis.X, 2, 10, 5); bolt(bar, p1, p2)
+            val seat = bm(5, Axis.X, 4, 5, 5)
+            val top = p(Kind.PLATE, Axis.X, 4, 6, 4); bolt(top, seat)
+            // tied at the seat's top corners, front and back: hung from below its weight, a seat flips over
+            cord(Kind.STRING, intArrayOf(4, 6, 4), intArrayOf(4, 10, 5))
+            cord(Kind.STRING, intArrayOf(4, 6, 6), intArrayOf(4, 10, 5))
+            cord(Kind.STRING, intArrayOf(8, 6, 4), intArrayOf(8, 10, 5))
+            cord(Kind.STRING, intArrayOf(8, 6, 6), intArrayOf(8, 10, 5))
+            Kit("swing", KitSet.CHALLENGE, "Porch swing", "Columpio de porche",
+                "Before the Rope bridge", "Antes del Puente colgante",
+                "The seat touches nothing but its four strings, tied at its top corners: they hold it up from the bar. Strings only pull, so they carry weight hanging below them, and tied high and wide they keep it from flipping.",
+                "El asiento no toca nada más que sus cuatro cuerdas, atadas en sus esquinas de arriba: lo sostienen desde la barra. Las cuerdas solo jalan, así que cargan el peso que cuelga debajo, y atadas arriba y separadas evitan que se voltee.",
+                TestKind.HANG, steps.toList(), forMission = "ropebridge")
         }
 
         /** an Art Deco-style stepped tower: four legs on a wide tied base, a floor, a narrower tier, a spire */

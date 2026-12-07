@@ -1435,7 +1435,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             riverMesh = null
             // the finish line, painted on the table a little past the base's right edge
             box(gb, Cart.FINISH_X - 0.15f, 0f, -3f, Cart.FINISH_X + 0.15f, 0.06f, n + 3f, BooleanArray(6))
-        } else if (mission == Mission.BRIDGE || mission == Mission.DRAWBRIDGE) {
+        } else if (mission.river) {
             // the river: a blue strip painted across the base; the road's lowest height: two glowing rails over its banks
             val rv = ArrayList<Float>()
             box(rv, Bridge.RIVER_X0.toFloat(), 1f, 0f, Bridge.RIVER_X1 + 1f, 1.05f, n, BooleanArray(6))
