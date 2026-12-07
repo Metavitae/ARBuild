@@ -94,11 +94,14 @@ class Kit(
             { LADDER }, ::stool, { TOOLBOX }, ::birdTable, { WAGON }, ::goKart, { SKATEBOARD }, { BENCH }, { TOY_CAR }, { SKYSCRAPER },
             ::picnicTable, ::bunkBed, ::gardenArch, ::dumpTruck, { LATTICE }, ::pergola, ::van, ::waterTower, ::lighthouse, ::footbridge,
             ::gazebo, ::fireTruck, ::grandstand, ::jungleGym, ::marketHall, ::crane, ::house, ::clockTower, ::castleGate, ::grandTower,
-            { WELL },   // 0.9.2, the Tension rung: string, pulley, iron block
         )
-        val ALL by lazy { MAKERS.map { it() } }
+        /** the box of 30 */
+        val BOX by lazy { MAKERS.map { it() } }
+        /** 0.9.2: the Tension rung's kits come after the box (new parts: string, pulley, spring, iron block) */
+        val TENSION by lazy { listOf(WELL) }
+        val ALL by lazy { BOX + TENSION }
         /** for the checks: every kit that can't be built, with why */
-        fun problems(): List<String> = MAKERS.mapIndexedNotNull { i, m -> runCatching { m() }.exceptionOrNull()?.let { "#${i + 1}: ${it.message}" } }
+        fun problems(): List<String> = (MAKERS + listOf<() -> Kit>(::well)).mapIndexedNotNull { i, m -> runCatching { m() }.exceptionOrNull()?.let { "#${i + 1}: ${it.message}" } }
         fun byId(id: String?) = ALL.firstOrNull { it.id == id }
         fun forMission(m: Mission) = CHALLENGE.firstOrNull { it.forMission == m.id }
 

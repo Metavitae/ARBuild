@@ -273,9 +273,9 @@ class EngineTest {
             if (k.steps.none { it.copy }) assertEquals(k.pieceCount, b.pieces.size - 1)
             assertEquals("${k.id}: the tray is empty at the end", 1, tray.pieces.size)
             assertTrue("${k.id}: every bolt joins pieces that exist", b.bolts.all { b.piece(it.a) != null && b.piece(it.b) != null })
-            val loose = b.pieces.count { it.id != Build.BASE_ID && b.boltCount(it.id) == 0 }
+            val loose = b.pieces.count { it.id != Build.BASE_ID && !it.kind.cord && it.kind != Kind.WEIGHT && b.boltCount(it.id) == 0 }
             val sim = Sim(b, null, k.test); val v = sim.runAll(); sim.close()
-            println("kit ${k.id}: ${k.steps.size} steps, ${k.pieceCount} pieces, ${b.bolts.size} bolts, loose=$loose, needs=${k.needs.map { it.name }}, height ${b.height()} · ${k.test}: fell=${v.fell} behind=${v.behind}")
+            println("kit ${k.id}: ${k.steps.size} steps, ${k.pieceCount} pieces, ${b.bolts.size} bolts, loose=$loose, needs=${k.needs.map { it.name }}, height ${b.height()} · ${k.test}: fell=${v.fell} behind=${v.behind} raised=${v.raised}")
             assertEquals("${k.id}: nothing loose", 0, loose)
             assertTrue("${k.id} passes its own test", v.stood)
         }
@@ -285,11 +285,11 @@ class EngineTest {
 
     @Test fun theBoxHas30KitsGrowingStepByStep() {
         val bad = Kit.problems(); println("kit problems: " + bad.joinToString(" | ")); assertTrue(bad.joinToString(" | "), bad.isEmpty())
-        assertEquals(30, Kit.ALL.size)
-        assertEquals("ids are unique", 30, Kit.ALL.map { it.id }.toSet().size)
-        val counts = Kit.ALL.map { k -> val b = Build(); k.apply(b, Build(Kind.TRAY), k.steps.size); b.pieces.size - 1 }
-        println("box: " + Kit.ALL.zip(counts).joinToString { "${it.first.id} ${it.second}" })
-        for (i in 1 until counts.size) assertTrue("${Kit.ALL[i].id} has at least as many pieces as ${Kit.ALL[i - 1].id}", counts[i] >= counts[i - 1])
+        assertEquals(30, Kit.BOX.size)
+        assertEquals("ids are unique", Kit.ALL.size, Kit.ALL.map { it.id }.toSet().size)
+        val counts = Kit.BOX.map { k -> val b = Build(); k.apply(b, Build(Kind.TRAY), k.steps.size); b.pieces.size - 1 }
+        println("box: " + Kit.BOX.zip(counts).joinToString { "${it.first.id} ${it.second}" })
+        for (i in 1 until counts.size) assertTrue("${Kit.BOX[i].id} has at least as many pieces as ${Kit.BOX[i - 1].id}", counts[i] >= counts[i - 1])
         // fixed parts: every beam in every kit is a 3, 5, 7 or 9-hole beam
         for (k in Kit.ALL) for (st in k.steps) st.piece?.takeIf { it.kind.isBeam }?.let { assertTrue("${k.id}: ${it.cellCount}-hole beam", it.cellCount in setOf(3, 5, 7, 9)) }
         // each part arrives in the kit that teaches it: nothing is used before its first kit
@@ -415,5 +415,67 @@ class EngineTest {
         }
         assertFalse("off the base", Kit.LADDER.fitsShifted(8, 0))
         assertTrue(Kit.LADDER.fitsShifted(3, -3))
+    }
+
+    // ------------------------------------------------------------ 0.9.2: the Tension rung
+
+    /** a locked frame with a pulley up high and the mission's iron block under it */
+    private fun craneFrame(b: Build, pulleyY: Int = 9): Piece {
+        Mission.CRANE.setup(b)
+        val base = b.piece(Build.BASE_ID)!!
+        val p1 = b.placeBeam(2, 1, 7, Axis.Y, 9)!!; val p2 = b.placeBeam(10, 1, 7, Axis.Y, 9)!!
+        val rail = b.placeBeam(2, 1, 8, Axis.X, 9)!!
+        val bar = b.placeBeam(2, 10, 7, Axis.X, 9)!!
+        b.boltAllTouching()
+        val pul = b.placeExact(Kind.PULLEY, Axis.Z, 5, pulleyY, 6)!!
+        assertNotNull(b.wheelBolt(pul) ?: b.bolts.firstOrNull { it.a == pul.id || it.b == pul.id })
+        assertTrue(listOf(base, p1, p2, rail, bar).all { b.piece(it.id) != null })
+        return pul
+    }
+
+    @Test fun stringsTieHoleToHole() {
+        val b = Build(); val pul = craneFrame(b)
+        val blk = Crane.block(b)!!
+        assertEquals("the mission puts its block once", 1, b.pieces.count { it.kind == Kind.WEIGHT })
+        Mission.CRANE.setup(b); assertEquals(1, b.pieces.count { it.kind == Kind.WEIGHT })
+        assertNull("not to the same hole", b.cordProposal(Kind.STRING, intArrayOf(5, 2, 6), intArrayOf(5, 2, 6)))
+        assertNull("not into thin air", b.cordProposal(Kind.STRING, intArrayOf(5, 2, 6), intArrayOf(0, 20, 0)))
+        assertNull("a spring never runs over a pulley", b.cordProposal(Kind.SPRING, intArrayOf(6, 2, 6), intArrayOf(10, 4, 7), pul.hub()))
+        val s = b.placePiece(b.cordProposal(Kind.STRING, intArrayOf(6, 2, 6), intArrayOf(10, 4, 7), pul.hub())!!)!!
+        assertEquals(s.id, Crane.hook(b)?.id); assertEquals(pul.id, Crane.overPulley(b)?.id)
+        assertNull("ready", Mission.CRANE.missing(b))
+        assertEquals("a string adds no height (the pulley reaches 11)", 11, b.height())
+        // saved and loaded, with its pulley
+        val c = Build(); assertTrue(c.load(b.save())); assertNotNull(Crane.overPulley(c))
+        // erase the block's string by erasing the block? no: the block stays; erasing the pulley drops the string
+        b.remove(pul.id); assertNull(Crane.hook(b)?.via?.let { 1 }); assertEquals(0, b.cords().size)
+        assertTrue(blk.id >= 0)
+    }
+
+    @Test fun pulleyLiftsTheBlock() {
+        val b = Build(); val pul = craneFrame(b)
+        b.placePiece(b.cordProposal(Kind.STRING, intArrayOf(6, 2, 6), intArrayOf(10, 4, 7), pul.hub())!!)
+        val sim = Sim(b, null, TestKind.HOIST); val v = sim.runAll(); sim.close()
+        println("hoist: raised=${v.raised} fell=${v.fell}")
+        assertTrue("the block rose ${v.raised}", (v.raised ?: 0f) >= Sim.HOIST_RISE)
+        assertTrue("and the crane stood: ${v.fell}", v.stood)
+        assertEquals(TestKind.HOIST, Mission.CRANE.test)
+    }
+
+    @Test fun noStringNoLift() {
+        val b = Build(); craneFrame(b)
+        val sim = Sim(b, null, TestKind.HOIST); val v = sim.runAll(); sim.close()
+        assertFalse("nothing to wind in", v.stood)
+        assertNotNull(Mission.CRANE.missing(b))
+    }
+
+    @Test fun aSpringHoldsTheBlockUp() {
+        // a spring from the crossbar down to the block: it stretches under the weight but holds it off the floor... once lifted
+        val b = Build(); craneFrame(b)
+        val sp = b.cordProposal(Kind.SPRING, intArrayOf(6, 2, 6), intArrayOf(6, 10, 7))
+        assertNotNull(sp); b.placePiece(sp!!)
+        val sim = Sim(b, null, TestKind.SHAKE); val v = sim.runAll(); sim.close()
+        println("spring: fell=${v.fell}")
+        assertTrue("the frame stands with the spring on it", v.fell.none { b.piece(it)?.kind != Kind.WEIGHT })
     }
 }

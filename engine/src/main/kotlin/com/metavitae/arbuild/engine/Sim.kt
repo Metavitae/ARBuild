@@ -81,12 +81,13 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         const val HOIST_PULL_S = 1.6f   // how long the winch turns
         const val HOIST_S = 3.4f        // the whole hoist test
         const val HOIST_RISE = 5f       // the block must rise this many holes (8 cm)
+        const val HOIST_STALL = 2.5f    // the winch stalls when the string pulls this many times the block's weight (block jammed at the pulley)
     }
 
     /** a cord's tie point: a body and where in it (offset from the body's centre, in its built frame) */
     private class Tie(val body: Body, val off: FloatArray)
     /** a string or spring in the test; [rest] is its unstretched length (the winch shortens it) */
-    private class CordSim(val piece: Piece, val ties: List<Tie>, var rest: Float, val k: Float, val c: Float)
+    private class CordSim(val piece: Piece, val ties: List<Tie>, var rest: Float, val k: Float, val c: Float) { var len = rest }
 
     private class Body(val rb: PhysicsRigidBody, val members: List<Piece>, val offsets: List<FloatArray>, val c: FloatArray)
 
@@ -315,7 +316,8 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
     /** the hoist: wait, reel in, hold */
     private fun hoistStep(h: Float) {
         val c = hook ?: return
-        if (t >= HOIST_WAIT && t < HOIST_WAIT + HOIST_PULL_S) c.rest = maxOf(1f, c.rest - HOIST_V * h)
+        val stall = HOIST_STALL * (build.piece(blockId)?.mass ?: 20f) * G / c.k   // stretch at which the winch's motor gives up
+        if (t >= HOIST_WAIT && t < HOIST_WAIT + HOIST_PULL_S && c.len - c.rest < stall) c.rest = maxOf(1f, c.rest - HOIST_V * h)
         if (blockId >= 0) { val up = centreNow(blockId)[1] - blockStartY; if (up > lifted) lifted = up }
     }
 
@@ -343,6 +345,7 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
                 for (k in 0..2) u[i][k] = d[k] / l
                 len += l; rate += (0..2).sumOf { ((v[i + 1][it] - v[i][it]) * u[i][it]).toDouble() }.toFloat()
             }
+            c.len = len
             val stretch = len - c.rest
             var f = c.k * stretch + c.c * rate
             if (c.piece.kind == Kind.STRING && (stretch <= 0f || f < 0f)) f = maxOf(0f, if (stretch <= 0f) 0f else f)
