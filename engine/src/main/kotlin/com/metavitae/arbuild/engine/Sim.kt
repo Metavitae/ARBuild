@@ -38,8 +38,16 @@ import kotlin.math.sqrt
  *
  * The ramp test (0.6.0): the table tilts [RAMP_DEG] (its left side lifts) and the build must roll down by itself,
  * past the finish line, without tipping. Metal sliding on metal holds at that slope; wheels roll.
+ *
+ * Strings and springs (0.9.2, the Tension rung): a cord is a force between the holes it is tied into, never a solid body.
+ * A string pulls when stretched past its built length and goes slack when squeezed; over a pulley the two parts share
+ * one length (the pulley's hub takes both pulls). A spring pulls back when stretched and pushes back when squeezed.
+ *
+ * The hoist test (crane): after [HOIST_WAIT] s the winch reels in the string tied to the iron block at [HOIST_V]
+ * holes a second for [HOIST_PULL_S] s. The block must end up at least [HOIST_RISE] holes above where it sat,
+ * hanging, and the crane must not tip or break.
  */
-enum class TestKind { SHAKE, PUSH, LIFT, RAMP }
+enum class TestKind { SHAKE, PUSH, LIFT, RAMP, HOIST }
 
 class Sim(private val build: Build, private val load: Load? = null, val kind: TestKind = TestKind.SHAKE) {
     companion object {
@@ -65,7 +73,20 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         const val RAMP_DEG = 8f         // the ramp: how far the table tilts
         const val RAMP_RISE_S = 0.6f    // ...reached over this long
         const val RAMP_S = 4f           // the longest the ramp test runs
+        const val STRING_K = 30000f     // a string's stiffness (force per hole stretched): steel-cord stiff, still steady at 600 steps/s
+        const val SPRING_K = 600f       // a spring's: a 20-hole iron block stretches it about 20 holes... soft enough to see
+        const val CORD_DAMP = 0.6f      // part of critical damping, so cords do not twang forever
+        const val HOIST_WAIT = 0.6f     // the hoist: let the build settle first
+        const val HOIST_V = 6f          // reel-in speed, holes per second (about 10 cm/s)
+        const val HOIST_PULL_S = 1.6f   // how long the winch turns
+        const val HOIST_S = 3.4f        // the whole hoist test
+        const val HOIST_RISE = 5f       // the block must rise this many holes (8 cm)
     }
+
+    /** a cord's tie point: a body and where in it (offset from the body's centre, in its built frame) */
+    private class Tie(val body: Body, val off: FloatArray)
+    /** a string or spring in the test; [rest] is its unstretched length (the winch shortens it) */
+    private class CordSim(val piece: Piece, val ties: List<Tie>, var rest: Float, val k: Float, val c: Float)
 
     private class Body(val rb: PhysicsRigidBody, val members: List<Piece>, val offsets: List<FloatArray>, val c: FloatArray)
 
@@ -74,7 +95,7 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
     private val bodyOf = HashMap<Int, Pair<Body, Int>>()
     private val startCentre = HashMap<Int, FloatArray>()
     var t = 0f; private set
-    val done get() = t >= when (kind) { TestKind.PUSH -> PUSH_S; TestKind.LIFT -> LIFT_S; TestKind.RAMP -> RAMP_S; else -> SHAKE_S + SETTLE_S } || crossed
+    val done get() = t >= when (kind) { TestKind.PUSH -> PUSH_S; TestKind.LIFT -> LIFT_S; TestKind.RAMP -> RAMP_S; TestKind.HOIST -> HOIST_S; else -> SHAKE_S + SETTLE_S } || crossed
     /** ramp test: everything free is past the finish line (the test ends there, before the cart runs off the table) */
     private var crossed = false
     /** how far the table is tilted now, in degrees (ramp test) */
@@ -95,6 +116,15 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
     var opened = 0f; private set
     /** did the lift test find a hinge to turn? */
     val hasWinch get() = winch != null
+    private val cordSims = ArrayList<CordSim>()
+    // the hoist test
+    private var hook: CordSim? = null
+    private var blockId = -1
+    private var blockStartY = 0f
+    /** the highest the iron block rose, in holes (hoist test) */
+    var lifted = 0f; private set
+    /** did the hoist test find a string tied to the block? */
+    val hasHook get() = hook != null
 
     init {
         space.setGravity(Vector3f(0f, -G, 0f))
@@ -117,7 +147,7 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             for (p in g) {
                 val pc = p.centre()
                 when (p.kind) {
-                    Kind.WHEEL -> {   // round, so it rolls
+                    Kind.WHEEL, Kind.PULLEY -> {   // round, so it rolls (a pulley turns on its hub)
                         val cyl = CylinderCollisionShape(1.5f - GAP, 1f - 2 * GAP, p.axis.ordinal); cyl.margin = 0.01f
                         shape.addChildShape(cyl, pc[0] - c[0], pc[1] - c[1], pc[2] - c[2])
                     }
@@ -163,6 +193,25 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             space.addJoint(hj)
             hingeJoints.add(hj)
             hingeCount++
+        }
+        // strings and springs: forces between the holes they are tied into
+        for (cp in build.cords()) {
+            val ties = cp.points().map { pt -> val (b, _) = bodyOf[build.at(pt[0], pt[1], pt[2]) ?: -1] ?: return@map null
+                Tie(b, floatArrayOf(pt[0] + 0.5f - b.c[0], pt[1] + 0.5f - b.c[1], pt[2] + 0.5f - b.c[2])) }
+            if (ties.any { it == null }) continue
+            val tt = ties.filterNotNull()
+            if (tt.zipWithNext().any { (a, b) -> a.body === b.body } && tt.size == 2) continue   // both ends in one solid body: it does nothing
+            val k = if (cp.kind == Kind.SPRING) SPRING_K else STRING_K
+            val mMin = tt.minOf { it.body.rb.mass.let { m -> if (m <= 0f) 1e6f else m } }.coerceAtMost(1e5f)
+            cordSims.add(CordSim(cp, tt, build.cordLength(cp), k, CORD_DAMP * 2f * sqrt(k * mMin)))
+        }
+        // the crane: the winch reels in the string tied to the iron block
+        if (kind == TestKind.HOIST) {
+            val blk = build.pieces.firstOrNull { it.kind == Kind.WEIGHT }
+            if (blk != null) {
+                blockId = blk.id; blockStartY = blk.centre()[1]
+                hook = cordSims.firstOrNull { c -> c.piece.kind == Kind.STRING && c.ties.any { t -> t.body.members.any { it.id == blk.id } } }
+            }
         }
         // the drawbridge: the winch sits on the deck's front-back hinge
         if (kind == TestKind.LIFT) {
@@ -239,6 +288,8 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
                 space.setGravity(Vector3f(G * sin(th), -G * cos(th), 0f))
             } else space.setGravity(Vector3f(k * sin(w * t), -G, 0.6f * k * cos(w * 0.73f * t)))
             if (kind == TestKind.LIFT) winchStep()
+            if (kind == TestKind.HOIST) hoistStep(h)
+            cordForces()
             space.update(h, 0)
             t += h; left -= h
         }
@@ -259,6 +310,59 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
         if (released) return
         if (open >= LIFT_LET_GO_DEG || t >= LIFT_PULL_S) { w.enableMotor(false, 0f, 0f); released = true; return }
         w.enableMotor(true, winchSign * LIFT_W, 2000f)
+    }
+
+    /** the hoist: wait, reel in, hold */
+    private fun hoistStep(h: Float) {
+        val c = hook ?: return
+        if (t >= HOIST_WAIT && t < HOIST_WAIT + HOIST_PULL_S) c.rest = maxOf(1f, c.rest - HOIST_V * h)
+        if (blockId >= 0) { val up = centreNow(blockId)[1] - blockStartY; if (up > lifted) lifted = up }
+    }
+
+    private val cp0 = Vector3f(); private val cv0 = Vector3f(); private val cw0 = Vector3f()
+    /** where a tie point is now (world) and how fast it moves */
+    private fun tieNow(t: Tie, pos: FloatArray, vel: FloatArray, r: FloatArray) {
+        t.body.rb.getPhysicsLocation(cp0); t.body.rb.getPhysicsRotationMatrix(tmpM)
+        for (i in 0..2) r[i] = tmpM.get(i, 0) * t.off[0] + tmpM.get(i, 1) * t.off[1] + tmpM.get(i, 2) * t.off[2]
+        pos[0] = cp0.x + r[0]; pos[1] = cp0.y + r[1]; pos[2] = cp0.z + r[2]
+        t.body.rb.getLinearVelocity(cv0); t.body.rb.getAngularVelocity(cw0)
+        vel[0] = cv0.x + cw0.y * r[2] - cw0.z * r[1]; vel[1] = cv0.y + cw0.z * r[0] - cw0.x * r[2]; vel[2] = cv0.z + cw0.x * r[1] - cw0.y * r[0]
+    }
+    /** every cord pulls (and a spring pushes) on the bodies it is tied into */
+    private fun cordForces() {
+        for (c in cordSims) {
+            val n = c.ties.size
+            val p = Array(n) { FloatArray(3) }; val v = Array(n) { FloatArray(3) }; val r = Array(n) { FloatArray(3) }
+            for (i in 0 until n) tieNow(c.ties[i], p[i], v[i], r[i])
+            // along each part: unit direction from tie i to tie i+1
+            val u = Array(n - 1) { FloatArray(3) }
+            var len = 0f; var rate = 0f
+            for (i in 0 until n - 1) {
+                val d = FloatArray(3) { p[i + 1][it] - p[i][it] }
+                val l = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).coerceAtLeast(1e-4f)
+                for (k in 0..2) u[i][k] = d[k] / l
+                len += l; rate += (0..2).sumOf { ((v[i + 1][it] - v[i][it]) * u[i][it]).toDouble() }.toFloat()
+            }
+            val stretch = len - c.rest
+            var f = c.k * stretch + c.c * rate
+            if (c.piece.kind == Kind.STRING && (stretch <= 0f || f < 0f)) f = maxOf(0f, if (stretch <= 0f) 0f else f)
+            if (f == 0f) continue
+            // each tie is pulled towards its neighbours along the cord
+            for (i in 0 until n) {
+                var fx = 0f; var fy = 0f; var fz = 0f
+                if (i < n - 1) { fx += u[i][0] * f; fy += u[i][1] * f; fz += u[i][2] * f }
+                if (i > 0) { fx -= u[i - 1][0] * f; fy -= u[i - 1][1] * f; fz -= u[i - 1][2] * f }
+                val rb = c.ties[i].body.rb
+                if (rb.mass > 0f) rb.applyForce(Vector3f(fx, fy, fz), Vector3f(r[i][0], r[i][1], r[i][2]))
+            }
+        }
+    }
+    /** a cord's ends (and pulley) now, in cell units, for drawing: x, y, z for each tie point; empty when not in the test */
+    fun cordNow(id: Int): FloatArray {
+        val c = cordSims.firstOrNull { it.piece.id == id } ?: return FloatArray(0)
+        val out = FloatArray(c.ties.size * 3); val pos = FloatArray(3); val vel = FloatArray(3); val r = FloatArray(3)
+        for ((i, t) in c.ties.withIndex()) { tieNow(t, pos, vel, r); out[i * 3] = pos[0]; out[i * 3 + 1] = pos[1]; out[i * 3 + 2] = pos[2] }
+        return out
     }
 
     /** run the whole test at once (tests, and the phone's quick check) */
@@ -312,7 +416,7 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
     }
 
     fun verdict(finishX: Float = Cart.FINISH_X): Verdict {
-        val moving = build.pieces.filter { it.id != Build.BASE_ID }
+        val moving = build.pieces.filter { it.id != Build.BASE_ID && !it.kind.cord }
         if (kind == TestKind.PUSH || kind == TestKind.RAMP) {
             val tipped = moving.filter { it.kind != Kind.WHEEL && it.kind != Kind.AXLE && lean(it.id) > TIP_DEG }.map { it.id }   // wheels and axles spin: not a tip
             val behind = moving.filter { centreNow(it.id)[0] < finishX }.map { it.id }
@@ -326,7 +430,16 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
             }.map { it.id }
             return Verdict(fell, null, emptyList(), opened)
         }
-        val fell = moving.filter { movement(it.id)[0] > FELL }.map { it.id }
+        if (kind == TestKind.HOIST) {
+            // the crane must stand (round pieces may turn in place: only their centre counts); the block must hang high
+            val fell = moving.filter { it.kind != Kind.WEIGHT && !it.kind.cord }.filter { p ->
+                if (p.kind.round) { val a = p.centre(); val b = centreNow(p.id); sqrt((0..2).sumOf { ((a[it] - b[it]) * (a[it] - b[it])).toDouble() }).toFloat() > FELL }
+                else movement(p.id)[0] > FELL
+            }.map { it.id }
+            val up = if (blockId >= 0) centreNow(blockId)[1] - blockStartY else 0f
+            return Verdict(fell, null, emptyList(), null, if (hook == null) 0f else up)
+        }
+        val fell = moving.filter { !it.kind.cord && movement(it.id)[0] > FELL }.map { it.id }
         return Verdict(fell, loadHeld())
     }
 
@@ -336,8 +449,9 @@ class Sim(private val build: Build, private val load: Load? = null, val kind: Te
 /** [loadHeld]: null when there was no weight to carry */
 /** [behind]: pieces that did not reach the finish line (push test only) */
 /** [opened]: how far the drawbridge opened, in degrees (lift test only) */
-class Verdict(val fell: List<Int>, val loadHeld: Boolean? = null, val behind: List<Int> = emptyList(), val opened: Float? = null) {
-    val stood get() = fell.isEmpty() && loadHeld != false && behind.isEmpty() && (opened == null || opened >= Sim.OPEN_DEG)
+/** [raised]: how high the iron block hangs at the end, in holes (hoist test only) */
+class Verdict(val fell: List<Int>, val loadHeld: Boolean? = null, val behind: List<Int> = emptyList(), val opened: Float? = null, val raised: Float? = null) {
+    val stood get() = fell.isEmpty() && loadHeld != false && behind.isEmpty() && (opened == null || opened >= Sim.OPEN_DEG) && (raised == null || raised >= Sim.HOIST_RISE)
 }
 
 /** a brace's strip in cell units: centre [c], along [u], across [w], through the frame [k], half its length */

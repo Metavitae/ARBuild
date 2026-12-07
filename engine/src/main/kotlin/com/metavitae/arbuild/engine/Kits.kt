@@ -53,7 +53,7 @@ class Kit(
      */
     fun shifted(dx: Int, dz: Int): Kit {
         if (dx == 0 && dz == 0) return this
-        fun mv(p: Piece) = Piece(p.id, p.kind, p.x + dx, p.y, p.z + dz, p.axis, p.flip, p.end?.let { intArrayOf(it[0] + dx, it[1], it[2] + dz) })
+        fun mv(p: Piece) = p.moved(dx, 0, dz)
         fun mvb(b: Bolt) = Bolt(b.a, b.b, b.ax + dx, b.ay, b.az + dz, b.bx + dx, b.by, b.bz + dz)
         val st = steps.map { s ->
             when {
@@ -82,8 +82,9 @@ class Kit(
         val WAGON by lazy { wagon() }
         val TOOLBOX by lazy { toolbox() }
         val SKATEBOARD by lazy { skateboard() }
+        val WELL by lazy { well() }
         /** one kit before each challenge, in mission order */
-        val CHALLENGE by lazy { listOf(LADDER, BENCH, WAGON, TOOLBOX, SKATEBOARD) }
+        val CHALLENGE by lazy { listOf(LADDER, BENCH, WAGON, TOOLBOX, SKATEBOARD, WELL) }
         /**
          * 0.9.0 (founder 12-07: "the experience of opening a box of legos and following a manual… each model more challenging
          * and with more pieces… we need 30 kits"): one row of 30 models, each opening when the one before it is built.
@@ -93,6 +94,7 @@ class Kit(
             { LADDER }, ::stool, { TOOLBOX }, ::birdTable, { WAGON }, ::goKart, { SKATEBOARD }, { BENCH }, { TOY_CAR }, { SKYSCRAPER },
             ::picnicTable, ::bunkBed, ::gardenArch, ::dumpTruck, { LATTICE }, ::pergola, ::van, ::waterTower, ::lighthouse, ::footbridge,
             ::gazebo, ::fireTruck, ::grandstand, ::jungleGym, ::marketHall, ::crane, ::house, ::clockTower, ::castleGate, ::grandTower,
+            { WELL },   // 0.9.2, the Tension rung: string, pulley, iron block
         )
         val ALL by lazy { MAKERS.map { it() } }
         /** for the checks: every kit that can't be built, with why */
@@ -595,6 +597,26 @@ class Kit(
                 TestKind.RAMP, steps.toList(), forMission = "ramp")
         }
 
+        /**
+         * 0.9.2, before the Crane lift: a garden well. A locked frame (two posts, a low rail, a crossbar), a pulley on the
+         * crossbar's front, the iron block under it, and a string from the block over the pulley, tied to the right post.
+         * The test winds the string in. Teaches the string, the pulley and the iron block.
+         */
+        private fun well() = Maker().run {
+            val blk = p(Kind.WEIGHT, Axis.X, 5, 1, 3)
+            val p1 = bm(9, Axis.Y, 2, 1, 5); bolt(p1, base)
+            val p2 = bm(9, Axis.Y, 10, 1, 5); bolt(p2, base)
+            val rail = bm(9, Axis.X, 2, 1, 6); bolt(rail, base, p1, p2)
+            val bar = bm(9, Axis.X, 2, 10, 5); bolt(bar, p1, p2)
+            val pul = p(Kind.PULLEY, Axis.Z, 5, 9, 4); hubs(pul)
+            cord(Kind.STRING, intArrayOf(6, 2, 4), intArrayOf(10, 4, 5), pul.hub())
+            Kit("well", KitSet.CHALLENGE, "Garden well", "Pozo de jardín",
+                "Before the Crane lift", "Antes de la Grúa",
+                "The string runs from the iron block up over the pulley and down to the post. Wind it in and the block rises: the pulley turns your pull around the corner.",
+                "La cuerda va del bloque de hierro, sube por la polea y baja al poste. Al enrollarla, el bloque sube: la polea dobla tu jalón en la esquina.",
+                TestKind.HOIST, steps.toList(), forMission = "crane")
+        }
+
         /** an Art Deco-style stepped tower: four legs on a wide tied base, a floor, a narrower tier, a spire */
         private fun skyscraper() = Maker().run {
             // each leg is bolted to the base right after it goes in
@@ -734,6 +756,13 @@ private class Maker {
         val ids = b.placeGroup(g, dx, dy, dz)!!
         if (!copy) t.reset()
         steps.add(KitStep(null, emptyList(), attach = intArrayOf(dx, dy, dz), copy = copy)); return ids
+    }
+
+    /** a string or spring from hole [a] to hole [c], over the pulley hub [via] if given (one step: tie it) */
+    fun cord(k: Kind, a: IntArray, c: IntArray, via: IntArray? = null): Piece {
+        val pr = b.cordProposal(k, a, c, via) ?: error("kit: no ${k.label} from ${a.toList()} to ${c.toList()}")
+        val p = b.placePiece(pr) ?: error("kit: ${k.label} does not tie")
+        steps.add(KitStep(p, emptyList())); return p
     }
 
     /** the hub bolts of wheels, in one step */

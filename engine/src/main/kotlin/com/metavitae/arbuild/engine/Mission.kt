@@ -4,6 +4,8 @@ package com.metavitae.arbuild.engine
  * The mission ladder (founder, round 2): stationary, movable, tension, motorized, robotics.
  * Version 0.5.0: two still missions (tower, bridge) and two moving ones (rolling cart, drawbridge).
  * Version 0.6.0: Mission 5, Ramp run (a cart on axle rods rolls down a tilted table).
+ * Version 0.9.2: Mission 6, Crane lift (the Tension rung): an iron block sits on the base; a string over a pulley
+ * must lift it when the winch reels the string in.
  * Each unlocks when the one before it is passed.
  */
 enum class Rung { STATIONARY, MOVABLE, TENSION, MOTORIZED, ROBOTICS }
@@ -36,6 +38,13 @@ class Mission(
             Ramp.wheelsets(b) == 0 -> if (es) "un eje con una rueda atornillada en cada punta" else "an axle rod with a wheel bolted on each end"
             else -> null
         }
+        "crane" -> when {
+            Crane.block(b) == null -> if (es) "falta el bloque de hierro (Empezar de nuevo lo devuelve)" else "the iron block is missing (Start over puts it back)"
+            Crane.hook(b) == null -> if (es) "una cuerda atada al bloque de hierro" else "a string tied to the iron block"
+            Crane.overPulley(b) == null -> if (es) "pasa la cuerda por una polea, a ${Crane.PULLEY_MIN} agujeros o más de altura"
+                                           else "run the string over a pulley at least ${Crane.PULLEY_MIN} holes up"
+            else -> null
+        }
         "drawbridge" -> when {
             Bridge.inRiver(b) -> if (es) "nada puede apoyarse en el río (la franja azul)" else "nothing may stand in the river (the blue strip)"
             Bridge.road(b) == null -> if (es) "un tablero plano sobre el río, a ${Bridge.ROAD_MIN} agujeros o más de altura"
@@ -55,7 +64,9 @@ class Mission(
     /** the weight this mission puts on the build during the test, if any */
     fun load(b: Build): Load? = if (id == "bridge") Bridge.load(b) else null
     /** which test this mission runs */
-    val test get() = when { id == "drawbridge" -> TestKind.LIFT; id == "ramp" -> TestKind.RAMP; rung == Rung.MOVABLE -> TestKind.PUSH; else -> TestKind.SHAKE }
+    val test get() = when { id == "drawbridge" -> TestKind.LIFT; id == "ramp" -> TestKind.RAMP; id == "crane" -> TestKind.HOIST; rung == Rung.MOVABLE -> TestKind.PUSH; else -> TestKind.SHAKE }
+    /** what the mission puts on the base before you build (the crane's iron block); call after every reset */
+    fun setup(b: Build) { if (id == "crane" && Crane.block(b) == null) Crane.putBlock(b) }
 
     companion object {
         const val LOOKOUT_DECK = 12
@@ -94,7 +105,14 @@ class Mission(
             "An axle is a rod through the frame's holes: it turns in them however many bolts hold it. Collars fix the wheels to the axle, so both wheels turn together and stay lined up. On a slope, gravity pulls downhill: wheels turn that pull into rolling.",
             "Un eje es una varilla que pasa por los agujeros del marco: gira en ellos aunque la sujeten varios pernos. Los collarines fijan las ruedas al eje, así que ambas giran juntas y alineadas. En una pendiente la gravedad tira hacia abajo: las ruedas convierten ese tirón en rodar.",
         )
-        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE, RAMP)
+        val CRANE = Mission(
+            "crane", 6, Rung.TENSION, "Crane lift", "Grúa",
+            "An iron block sits on the base. Tie a string to it, run the string over a pulley at least 10 holes up, and tie the other end to your crane. The test winds the string in: the block must rise 5 holes (8 cm) and the crane must stay standing.",
+            "Un bloque de hierro está sobre la base. Átale una cuerda, pásala por una polea a 10 agujeros o más de altura y ata la otra punta a tu grúa. La prueba enrolla la cuerda: el bloque debe subir 5 agujeros (8 cm) y la grúa debe seguir en pie.",
+            "A string only pulls, and it pulls the same all along its length. A pulley turns that pull around a corner: pull down on one side, the load goes up on the other. The pulley's bolt carries both pulls, so the crane must be strong where the pulley hangs.",
+            "Una cuerda solo jala, y jala igual en todo su largo. Una polea dobla ese jalón en una esquina: jalas hacia abajo de un lado y la carga sube del otro. El perno de la polea carga ambos jalones, así que la grúa debe ser fuerte donde cuelga la polea.",
+        )
+        val ALL = listOf(LOOKOUT, BRIDGE, CART, DRAWBRIDGE, RAMP, CRANE)
         fun byId(id: String?) = ALL.firstOrNull { it.id == id } ?: LOOKOUT
     }
 }
@@ -140,6 +158,19 @@ object Bridge {
  * The drawbridge: the same river as the bridge. The deck is whatever carries the road over the middle of the
  * river; it must hang on a front-back bolt (a pivot whose line runs along z, across the river) so it can swing up.
  */
+/** 0.9.2, Mission 6: the crane's iron block, the string tied to it, and the pulley it runs over */
+object Crane {
+    const val PULLEY_MIN = 10          // the pulley's hub must be at least this many holes above the base
+    val BLOCK_AT = intArrayOf(5, 1, 5) // where the mission puts the 2 x 2 x 2 iron block
+    fun block(b: Build) = b.pieces.firstOrNull { it.kind == Kind.WEIGHT }
+    fun putBlock(b: Build) = b.placeExact(Kind.WEIGHT, Axis.X, BLOCK_AT[0], BLOCK_AT[1], BLOCK_AT[2])
+    /** the string tied to the block */
+    fun hook(b: Build): Piece? { val k = block(b) ?: return null; return b.cords().firstOrNull { c -> c.kind == Kind.STRING && c.points().any { b.at(it[0], it[1], it[2]) == k.id } } }
+    /** the pulley the hook string runs over, if high enough */
+    fun overPulley(b: Build): Piece? { val h = hook(b)?.via ?: return null; val p = b.piece(b.at(h[0], h[1], h[2]) ?: return null) ?: return null
+        return if (p.kind == Kind.PULLEY && p.hub()[1] >= PULLEY_MIN) p else null }
+}
+
 object Drawbridge {
     /** the piece of the road over the river's middle (null when there is no road) */
     fun deck(b: Build): Int? {

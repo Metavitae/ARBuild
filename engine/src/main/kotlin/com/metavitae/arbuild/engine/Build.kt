@@ -21,7 +21,17 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
     BRACE("Brace", 5, 1, 0.45f),     // a diagonal strip from one frame corner to another, bolted only at its two ends
     AXLE("Axle", 7, 1, 0.35f),       // a round rod lying flat (along x or z); wheels on its ends are fixed by collars, it turns in a frame's holes
     BASE("Base", Build.N, Build.N, 0.6f),
-    TRAY("Tray", Build.TRAY_N, Build.TRAY_N, 0.6f);   // 0.6.1: the side tray, where a group is built before it joins the model
+    TRAY("Tray", Build.TRAY_N, Build.TRAY_N, 0.6f),   // 0.6.1: the side tray, where a group is built before it joins the model
+    // 0.9.0, the Tension lessons (founder 12-07: families; crane first, then the rope bridge)
+    PULLEY("Pulley", 3, 3, 0.35f),   // a grooved wheel that turns on its hub bolt; a string runs over it ([Piece.via])
+    STRING("String", 1, 1, 0f),      // a cord from a hole in one piece ((x, y, z), inside it) to a hole in another ([Piece.end]); pulls, never pushes
+    SPRING("Spring", 1, 1, 0f),      // a coil between two holes: pulls back when stretched, pushes back when squeezed
+    WEIGHT("Iron block", 2, 2, 2.5f);  // the crane's load: a 2 x 2 x 2 iron block the mission sets on the base (not a tool)
+
+    /** turns on one hub bolt (wheels and pulleys follow the same hole rules) */
+    val round get() = this == WHEEL || this == PULLEY
+    /** a string or a spring: no cells of its own, tied into holes of the pieces it joins */
+    val cord get() = this == STRING || this == SPRING
 
     val flatOnly get() = this == PLATE || this == BASE || this == TRAY
     /** a straight beam of any kind (the old fixed 3, 5, 9 hole ones still load from saves) */
@@ -37,13 +47,14 @@ enum class Kind(val label: String, val len: Int, val wid: Int, val massPerCell: 
  * - BRACE: a straight strip from end cell (x, y, z) to end cell [end], diagonal across a frame; [axis] is the
  *   bolt line (the strip lies flat against the frame, in one layer across that axis).
  */
-class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val axis: Axis, val flip: Int = 0, val end: IntArray? = null) {
+class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val axis: Axis, val flip: Int = 0, val end: IntArray? = null, val via: IntArray? = null) {
     /** the lowest corner of the piece's box */
     val lo: IntArray = if (end != null) intArrayOf(minOf(x, end[0]), minOf(y, end[1]), minOf(z, end[2])) else intArrayOf(x, y, z)
     /** size in cells along x, y, z (the box around it) */
     val size: IntArray = when {
         end != null -> intArrayOf(abs(end[0] - x) + 1, abs(end[1] - y) + 1, abs(end[2] - z) + 1)
-        kind == Kind.WHEEL -> when (axis) { Axis.X -> intArrayOf(1, 3, 3); Axis.Z -> intArrayOf(3, 3, 1); Axis.Y -> intArrayOf(3, 1, 3) }
+        kind.round -> when (axis) { Axis.X -> intArrayOf(1, 3, 3); Axis.Z -> intArrayOf(3, 3, 1); Axis.Y -> intArrayOf(3, 1, 3) }
+        kind == Kind.WEIGHT -> intArrayOf(2, 2, 2)
         kind == Kind.BRACKET -> if (axis == Axis.Z) intArrayOf(1, 3, 3) else intArrayOf(3, 3, 1)
         kind.flatOnly -> if (axis == Axis.Z) intArrayOf(kind.wid, 1, kind.len) else intArrayOf(kind.len, 1, kind.wid)
         else -> intArrayOf(if (axis == Axis.X) kind.len else 1, if (axis == Axis.Y) kind.len else 1, if (axis == Axis.Z) kind.len else 1)
@@ -54,6 +65,7 @@ class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val
     private fun makeCells(): List<IntArray> {
         val out = ArrayList<IntArray>()
         when {
+            kind.cord -> {}   // a cord fills no cells: it is tied into its pieces' holes
             end != null -> {
                 // walk the straight line between the two end cells' centres and keep every cell it passes
                 val seen = HashSet<Long>()
@@ -77,6 +89,8 @@ class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val
         return out
     }
     val cellCount get() = cellList.size
+    /** a cord's tie points, in order: its first hole, the pulley's hub it runs over (if any), its last hole (cells) */
+    fun points(): List<IntArray> = listOfNotNull(intArrayOf(x, y, z), via, end)
     val mass get() = cellCount * kind.massPerCell
     fun cells(): List<IntArray> = cellList
     fun contains(cx: Int, cy: Int, cz: Int) = k(cx, cy, cz) in cellKeys
@@ -85,6 +99,7 @@ class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val
     /** where its weight sits (the middle of its metal), in cell units */
     fun massCentre(): FloatArray {
         val c = FloatArray(3)
+        if (cellList.isEmpty()) return centre()
         for (p in cellList) for (i in 0..2) c[i] += p[i] + 0.5f
         for (i in 0..2) c[i] /= cellList.size
         return if (kind == Kind.BRACE) centre() else c
@@ -103,7 +118,10 @@ class Piece(val id: Int, val kind: Kind, val x: Int, val y: Int, val z: Int, val
         return listOf(flat, up)
     }
     /** the save line's extra fields */
-    fun saveTail() = (if (flip != 0 || end != null) " $flip" else "") + (end?.let { " ${it[0]} ${it[1]} ${it[2]}" } ?: "")
+    fun saveTail() = (if (flip != 0 || end != null) " $flip" else "") + (end?.let { " ${it[0]} ${it[1]} ${it[2]}" } ?: "") + (via?.let { " ${it[0]} ${it[1]} ${it[2]}" } ?: "")
+    /** the same piece moved (dx, dy, dz) cells */
+    fun moved(dx: Int, dy: Int, dz: Int, newId: Int = id) = Piece(newId, kind, x + dx, y + dy, z + dz, axis, flip,
+        end?.let { intArrayOf(it[0] + dx, it[1] + dy, it[2] + dz) }, via?.let { intArrayOf(it[0] + dx, it[1] + dy, it[2] + dz) })
 }
 
 /** a bolt through the shared face of two neighbouring cells, one in piece a, one in piece b */
@@ -134,11 +152,12 @@ class Group(val pieces: List<Piece>, val bolts: List<Bolt>) {
     fun bounds(): IntArray {
         val b = intArrayOf(999, 999, 999, -999, -999, -999)
         for (p in pieces) for (c in p.cells()) for (i in 0..2) { b[i] = minOf(b[i], c[i]); b[3 + i] = maxOf(b[3 + i], c[i]) }
+        if (b[0] > b[3]) for (p in pieces) for (c in p.points()) for (i in 0..2) { b[i] = minOf(b[i], c[i]); b[3 + i] = maxOf(b[3 + i], c[i]) }
         return b
     }
     /** the same group shifted by (dx, dy, dz) cells (ids kept) */
     fun moved(dx: Int, dy: Int, dz: Int) = Group(
-        pieces.map { Piece(it.id, it.kind, it.x + dx, it.y + dy, it.z + dz, it.axis, it.flip, it.end?.let { e -> intArrayOf(e[0] + dx, e[1] + dy, e[2] + dz) }) },
+        pieces.map { it.moved(dx, dy, dz) },
         bolts.map { Bolt(it.a, it.b, it.ax + dx, it.ay + dy, it.az + dz, it.bx + dx, it.by + dy, it.bz + dz) })
 
     /** a quarter turn about the vertical, in place (its box keeps its lowest corner) */
@@ -151,11 +170,12 @@ class Group(val pieces: List<Piece>, val bolts: List<Bolt>) {
         val ps = pieces.map { p ->
             if (p.end != null) {
                 val a = rc(intArrayOf(p.x, p.y, p.z)); val e = rc(p.end)
-                Piece(p.id, p.kind, a[0], a[1], a[2], swap(p.axis), 0, e)
+                Piece(p.id, p.kind, a[0], a[1], a[2], swap(p.axis), 0, e, p.via?.let { rc(it) })
             } else {
                 val want = p.cells().map { rc(it) }.map { Triple(it[0], it[1], it[2]) }.toSet()
                 val lo = intArrayOf(want.minOf { it.first }, want.minOf { it.second }, want.minOf { it.third })
                 // the same kind, turned: find the axis (and bracket shape) whose cells match
+                if (want.isEmpty()) return@map p
                 val cand = Axis.entries.flatMap { ax -> (0..3).map { f -> Piece(p.id, p.kind, lo[0], lo[1], lo[2], ax, if (p.kind == Kind.BRACKET) f else 0) } }
                 cand.firstOrNull { c -> c.cells().map { Triple(it[0], it[1], it[2]) }.toSet() == want } ?: p
             }
@@ -178,6 +198,8 @@ class Build(val baseKind: Kind = Kind.BASE) {
         const val BRACE_MAX = 10   // the longest brace, in holes each way
         const val BEAM_MIN = 2     // 0.8.0: a beam is 2 to 12 holes long
         const val BEAM_MAX = 12
+        const val CORD_MAX = 30    // 0.9.0: the longest string, in holes (over a pulley, both parts together)
+        const val SPRING_MAX = 10
         /** a straight beam from (x, y, z), [len] holes along +[axis] */
         fun beam(id: Int, x: Int, y: Int, z: Int, axis: Axis, len: Int) =
             Piece(id, Kind.BEAM, x, y, z, axis, 0, intArrayOf(x + axis.dx * (len - 1), y + axis.dy * (len - 1), z + axis.dz * (len - 1)))
@@ -297,25 +319,26 @@ class Build(val baseKind: Kind = Kind.BASE) {
      * 0.8.1 (founder 12-01): a wheel whose hub sits exactly on the chosen cell [c], so its hub bolt lines up. When that has
      * no room and the hole was on top of something ([onTop]), the wheel stands on the hole instead (its bottom on it).
      */
-    fun wheelAt(c: IntArray, axis: Axis, onTop: Boolean): Piece? {
-        val probe = Piece(-1, Kind.WHEEL, 0, 0, 0, axis)
-        val hub = Piece(-1, Kind.WHEEL, c[0] - probe.size[0] / 2, c[1] - probe.size[1] / 2, c[2] - probe.size[2] / 2, axis)
+    fun wheelAt(c: IntArray, axis: Axis, onTop: Boolean, kind: Kind = Kind.WHEEL): Piece? {
+        val probe = Piece(-1, kind, 0, 0, 0, axis)
+        val hub = Piece(-1, kind, c[0] - probe.size[0] / 2, c[1] - probe.size[1] / 2, c[2] - probe.size[2] / 2, axis)
         if (fits(hub) && rests(hub)) return hub
         if (!onTop) return null
-        val stand = Piece(-1, Kind.WHEEL, c[0] - probe.size[0] / 2, c[1], c[2] - probe.size[2] / 2, axis)
+        val stand = Piece(-1, kind, c[0] - probe.size[0] / 2, c[1], c[2] - probe.size[2] / 2, axis)
         return if (fits(stand) && rests(stand)) stand else null
     }
 
     /** put in a ready-made piece (a kit step) under the next id; false when it does not fit */
     fun placePiece(t: Piece): Piece? {
-        val p = Piece(nextId, t.kind, t.x, t.y, t.z, t.axis, t.flip, t.end?.copyOf())
+        val p = Piece(nextId, t.kind, t.x, t.y, t.z, t.axis, t.flip, t.end?.copyOf(), t.via?.copyOf())
         if (!fits(p)) return null
+        if (p.kind.cord && !cordTied(p)) return null
         nextId++; add(p); return p
     }
 
     // ------------------------------------------------------------ groups (0.6.1): build on the tray, join to the model
     /** everything on this mat but the mat itself, and the bolts among those pieces (bolts into the mat stay behind) */
-    fun group(): Group = Group(pieces.filter { it.id != BASE_ID }, bolts.filter { it.a != BASE_ID && it.b != BASE_ID })
+    fun group(): Group = Group(pieces.filter { it.id != BASE_ID && !(it.kind.cord && it.points().any { c -> at(c[0], c[1], c[2]) == BASE_ID }) } , bolts.filter { it.a != BASE_ID && it.b != BASE_ID })
     /** take every piece off the mat */
     fun clearPieces() = reset()
 
@@ -385,11 +408,51 @@ class Build(val baseKind: Kind = Kind.BASE) {
         return p
     }
 
+    // ------------------------------------------------------------ 0.9.0: strings and springs
+    /** the piece a tie point is in (a pulley point counts as its pulley) */
+    fun tiedTo(c: IntArray): Int? = at(c[0], c[1], c[2])
+    /** every end and pulley point of the cord is in a piece, the ends in two different pieces, a via in a pulley */
+    fun cordTied(p: Piece): Boolean {
+        val e = p.end ?: return false
+        val a = at(p.x, p.y, p.z) ?: return false; val b = at(e[0], e[1], e[2]) ?: return false
+        if (p.via != null) { val v = at(p.via[0], p.via[1], p.via[2]) ?: return false; if (piece(v)?.kind != Kind.PULLEY || v == a || v == b) return false }
+        return a != b || p.via != null
+    }
+    /** the cords tied into piece [id] (at an end or running over it) */
+    fun cordsOn(id: Int): List<Piece> = pieces.filter { c -> c.kind.cord && c.points().any { at(it[0], it[1], it[2]) == id } }
+    /** the cords */
+    fun cords(): List<Piece> = pieces.filter { it.kind.cord }
+    /** a cord's length along its points, in holes */
+    fun cordLength(p: Piece): Float {
+        val pts = p.points(); var l = 0f
+        for (i in 1 until pts.size) l += kotlin.math.sqrt((0..2).sumOf { val d = (pts[i][it] - pts[i - 1][it]).toDouble(); d * d }).toFloat()
+        return l
+    }
+    /**
+     * A string or spring from the hole [a] (a cell in one piece) to the hole [b] (in another), optionally over the pulley
+     * whose hub is [via]. A string is 1 to [CORD_MAX] holes long; a spring 2 to [SPRING_MAX] and never over a pulley.
+     */
+    fun cordProposal(kind: Kind, a: IntArray, b: IntArray, via: IntArray? = null): Piece? {
+        if (!kind.cord || (kind == Kind.SPRING && via != null)) return null
+        if (a.contentEquals(b)) return null
+        val p = Piece(-1, kind, a[0], a[1], a[2], Axis.Y, 0, b.copyOf(), via?.copyOf())
+        if (!cordTied(p)) return null
+        if (piece(at(a[0], a[1], a[2])!!)?.kind == Kind.PULLEY && via == null) return null   // tie to a pulley's frame, not the pulley
+        val len = cordLength(p)
+        if (len < 1f || len > (if (kind == Kind.SPRING) SPRING_MAX else CORD_MAX).toFloat()) return null
+        if (kind == Kind.SPRING && len < 2f) return null
+        // the same two holes are tied once
+        if (cords().any { c -> c.kind == kind && c.points().first().contentEquals(p.points().first()) && c.points().last().contentEquals(p.points().last()) }) return null
+        return p
+    }
+
     fun remove(id: Int): Boolean {
         if (id == BASE_ID) return false
         val p = piece(id) ?: return false
+        val tied = if (p.kind.cord) emptyList() else cordsOn(id)
         pieces.remove(p); for (c in p.cells()) occ.remove(key(c[0], c[1], c[2]))
         bolts.removeAll { it.a == id || it.b == id }
+        for (c in tied) pieces.remove(c)
         return true
     }
 
@@ -402,9 +465,9 @@ class Build(val baseKind: Kind = Kind.BASE) {
         val a = at(h.x, h.y, h.z) ?: return null
         val pa = piece(a)
         // a brace is bolted at both ends when it goes on: no more bolts through it
-        if (pa?.kind == Kind.BRACE) return null
-        // a wheel only ever takes one bolt, straight through its hub along its axle
-        if (pa?.kind == Kind.WHEEL) return wheelBolt(pa, if (axisOf(h.nx, h.ny, h.nz) == pa.axis.ordinal) -(h.nx + h.ny + h.nz) else 0)
+        if (pa?.kind == Kind.BRACE || pa?.kind == Kind.WEIGHT) return null
+        // a wheel (or pulley) only ever takes one bolt, straight through its hub along its axle
+        if (pa?.kind?.round == true) return wheelBolt(pa, if (axisOf(h.nx, h.ny, h.nz) == pa.axis.ordinal) -(h.nx + h.ny + h.nz) else 0)
         val order = ArrayList<IntArray>()
         order.add(intArrayOf(-h.nx, -h.ny, -h.nz)); order.add(intArrayOf(0, -1, 0))
         for (d in DIRS) order.add(d)
@@ -415,9 +478,9 @@ class Build(val baseKind: Kind = Kind.BASE) {
             while (at(cx + d[0], cy + d[1], cz + d[2]) == a && steps < 30) { cx += d[0]; cy += d[1]; cz += d[2]; steps++ }
             val b = at(cx + d[0], cy + d[1], cz + d[2]) ?: continue
             if (b == a) continue
-            if (piece(b)?.kind == Kind.BRACE) continue
+            if (piece(b)?.kind == Kind.BRACE || piece(b)?.kind == Kind.WEIGHT) continue
             // bolting into a wheel from its neighbour: only through the hub, and only once
-            piece(b)?.let { pb -> if (pb.kind == Kind.WHEEL) { val hb = pb.hub(); if (cx + d[0] != hb[0] || cy + d[1] != hb[1] || cz + d[2] != hb[2] || bolts.any { it.a == b || it.b == b }) continue } }
+            piece(b)?.let { pb -> if (pb.kind.round) { val hb = pb.hub(); if (cx + d[0] != hb[0] || cy + d[1] != hb[1] || cz + d[2] != hb[2] || bolts.any { it.a == b || it.b == b }) continue } }
             val bolt = Bolt(a, b, cx, cy, cz, cx + d[0], cy + d[1], cz + d[2])
             if (bolts.any { it.same(bolt) }) continue
             bolts.add(bolt); return bolt
@@ -437,6 +500,7 @@ class Build(val baseKind: Kind = Kind.BASE) {
             var cx = h[0]; var cy = h[1]; var cz = h[2]
             while (at(cx + d[0], cy + d[1], cz + d[2]) == w.id) { cx += d[0]; cy += d[1]; cz += d[2] }
             val b = at(cx + d[0], cy + d[1], cz + d[2]) ?: continue
+            if (piece(b)?.kind == Kind.WEIGHT) continue
             val bolt = Bolt(w.id, b, cx, cy, cz, cx + d[0], cy + d[1], cz + d[2])
             bolts.add(bolt); return bolt
         }
@@ -446,10 +510,10 @@ class Build(val baseKind: Kind = Kind.BASE) {
     /** bolt every touching pair once (used by the demo build and tests) */
     fun boltAllTouching(): Int {
         var n = 0
-        for (w in pieces.filter { it.kind == Kind.WHEEL }) if (wheelBolt(w) != null) n++
+        for (w in pieces.filter { it.kind.round }) if (wheelBolt(w) != null) n++
         for (p in pieces.toList()) for (c in p.cells()) for (d in DIRS) {
-            if (p.kind == Kind.WHEEL || p.kind == Kind.BRACE) continue
-            piece(at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: -1)?.let { if (it.kind == Kind.WHEEL || it.kind == Kind.BRACE) null else it } ?: continue
+            if (p.kind.round || p.kind == Kind.BRACE || p.kind == Kind.WEIGHT) continue
+            piece(at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: -1)?.let { if (it.kind.round || it.kind == Kind.BRACE || it.kind == Kind.WEIGHT) null else it } ?: continue
             val b = at(c[0] + d[0], c[1] + d[1], c[2] + d[2]) ?: continue
             if (b == p.id || bolts.any { (it.a == p.id && it.b == b) || (it.a == b && it.b == p.id) }) continue
             bolts.add(Bolt(p.id, b, c[0], c[1], c[2], c[0] + d[0], c[1] + d[1], c[2] + d[2])); n++
@@ -467,7 +531,8 @@ class Build(val baseKind: Kind = Kind.BASE) {
      */
     fun joints(): Joints {
         val parent = HashMap<Int, Int>()
-        for (p in pieces) parent[p.id] = p.id
+        val solid = pieces.filter { !it.kind.cord }
+        for (p in solid) parent[p.id] = p.id
         fun find(i: Int): Int { var r = i; while (parent[r] != r) r = parent[r]!!; return r }
         fun union(a: Int, b: Int) { val ra = find(a); val rb = find(b); if (ra != rb) parent[ra] = rb }
         // 0.6.0, axles: a wheel's hub bolt into the end of an axle on the same line has a collar, so the wheel turns WITH the
@@ -487,9 +552,9 @@ class Build(val baseKind: Kind = Kind.BASE) {
             changed = false
             for ((k, l) in between()) if (l.size >= 2 && !onOneLine(l)) { union(k.first, k.second); changed = true; break }
         }
-        val roots = pieces.map { find(it.id) }.distinct()
+        val roots = solid.map { find(it.id) }.distinct()
         val index = HashMap<Int, Int>(); roots.forEachIndexed { i, r -> index[r] = i }
-        val groups = roots.map { r -> pieces.filter { find(it.id) == r } }
+        val groups = roots.map { r -> solid.filter { find(it.id) == r } }
         val hinges = between().map { (k, l) ->
             val b = l[0]
             Hinge(index[k.first]!!, index[k.second]!!, b.px, b.py, b.pz, b.axis, b)
@@ -510,12 +575,12 @@ class Build(val baseKind: Kind = Kind.BASE) {
     /** a wheel hub-bolted onto an axle lying along the wheel's own axle line: the collar fixes it to the axle */
     fun collar(bo: Bolt): Boolean {
         val pa = piece(bo.a) ?: return false; val pb = piece(bo.b) ?: return false
-        return pa.axis == pb.axis && ((pa.kind == Kind.WHEEL && pb.kind == Kind.AXLE) || (pa.kind == Kind.AXLE && pb.kind == Kind.WHEEL))
+        return pa.axis == pb.axis && ((pa.kind.round && pb.kind == Kind.AXLE) || (pa.kind == Kind.AXLE && pb.kind.round))
     }
     /** an axle bolted to a frame piece (not a wheel): it turns in the holes, however many bolts */
     fun bearing(bo: Bolt): Boolean {
         val pa = piece(bo.a) ?: return false; val pb = piece(bo.b) ?: return false
-        if (pa.kind == Kind.WHEEL || pb.kind == Kind.WHEEL) return false
+        if (pa.kind.round || pb.kind.round) return false
         return (pa.kind == Kind.AXLE) != (pb.kind == Kind.AXLE)
     }
 
@@ -534,7 +599,7 @@ class Build(val baseKind: Kind = Kind.BASE) {
     fun locked(a: Int, b: Int): Boolean = joints().groups.any { g -> g.any { it.id == a } && g.any { it.id == b } }
 
     /** how high the build reaches above the base, in holes */
-    fun height(): Int = pieces.filter { it.id != BASE_ID }.maxOfOrNull { it.top - 1 } ?: 0
+    fun height(): Int = pieces.filter { it.id != BASE_ID && !it.kind.cord && it.kind != Kind.WEIGHT }.maxOfOrNull { it.top - 1 } ?: 0
 
     /** the tallest plate's top, above the base, in holes (0 when there is none) */
     fun deckHeight(): Int = pieces.filter { it.kind == Kind.PLATE }.maxOfOrNull { it.top - 1 } ?: 0
@@ -598,12 +663,14 @@ class Build(val baseKind: Kind = Kind.BASE) {
             when (f[0]) {
                 "P" -> { val flip = f.getOrNull(7)?.toInt() ?: 0
                          val end = if (f.size >= 11) intArrayOf(f[8].toInt(), f[9].toInt(), f[10].toInt()) else null
-                         val p = Piece(f[1].toInt(), Kind.valueOf(f[2]), f[3].toInt(), f[4].toInt(), f[5].toInt(), Axis.valueOf(f[6]), flip, end)
+                         val via = if (f.size >= 14) intArrayOf(f[11].toInt(), f[12].toInt(), f[13].toInt()) else null
+                         val p = Piece(f[1].toInt(), Kind.valueOf(f[2]), f[3].toInt(), f[4].toInt(), f[5].toInt(), Axis.valueOf(f[6]), flip, end, via)
                          if (fits(p)) { add(p); maxId = maxOf(maxId, p.id) } }
                 "B" -> { val v = f.drop(1).map { it.toInt() }
                          if (piece(v[0]) != null && piece(v[1]) != null) bolts.add(Bolt(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])) }
             }
         }
+        pieces.removeAll { it.kind.cord && !cordTied(it) }
         nextId = maxId + 1
         true
     }.getOrElse { reset(); false }
