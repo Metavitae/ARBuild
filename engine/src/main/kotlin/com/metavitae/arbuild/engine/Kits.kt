@@ -532,7 +532,7 @@ class Kit(
             val l1 = pt(Kind.BEAM5, Axis.Y, 2, 1, 2); boltT(l1, tbase)
             val l2 = pt(Kind.BEAM5, Axis.Y, 2, 1, 6); boltT(l2, tbase)
             val bar = pt(Kind.BEAM5, Axis.Z, 2, 6, 2); boltT(bar, l1, l2)
-            braceT(thit(2, 1, 2, 1, 0, 0), thit(2, 6, 6, 1, 0, 0))
+            braceT(thit(2, 1, 2, 1, 0, 0), thit(2, 5, 6, 1, 0, 0))   // 0.9.3: ends on the far leg, not the bar: a leg held only on its own line spun like an axle (POCO, 12-07)
             val a = attach(0, 0, 1, copy = true)
             bolt(b.piece(a[l1.id]!!)!!, base); bolt(b.piece(a[l2.id]!!)!!, base)
             val c = attach(7, 0, 1)

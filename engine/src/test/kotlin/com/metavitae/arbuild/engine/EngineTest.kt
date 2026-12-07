@@ -274,7 +274,11 @@ class EngineTest {
             assertEquals("${k.id}: the tray is empty at the end", 1, tray.pieces.size)
             assertTrue("${k.id}: every bolt joins pieces that exist", b.bolts.all { b.piece(it.a) != null && b.piece(it.b) != null })
             val loose = b.pieces.count { it.id != Build.BASE_ID && !it.kind.cord && it.kind != Kind.WEIGHT && b.boltCount(it.id) == 0 }
-            val sim = Sim(b, null, k.test); val v = sim.runAll(); sim.close()
+            val sim = Sim(b, null, k.test); val v = sim.runAll()
+            // 0.9.3: a safety margin, so a phone's slightly different maths can't tip it (the bench's leg spun 0.9 of 1 hole on the laptop and fell on the POCO)
+            val worst = if (k.test == TestKind.SHAKE) b.pieces.filter { it.id != Build.BASE_ID && !it.kind.cord && it.kind != Kind.WEIGHT }.map { it to sim.movement(it.id)[0] }.maxByOrNull { it.second } else null
+            sim.close()
+            worst?.let { (p, m) -> println("kit ${k.id}: worst ${p.kind} #${p.id} moved %.2f".format(m)); assertTrue("${k.id}: #${p.id} ${p.kind.label} moved %.2f holes (keep it under 0.5)".format(m), m < 0.5f) }
             println("kit ${k.id}: ${k.steps.size} steps, ${k.pieceCount} pieces, ${b.bolts.size} bolts, loose=$loose, needs=${k.needs.map { it.name }}, height ${b.height()} · ${k.test}: fell=${v.fell} behind=${v.behind} raised=${v.raised}")
             assertEquals("${k.id}: nothing loose", 0, loose)
             assertTrue("${k.id} passes its own test", v.stood)
