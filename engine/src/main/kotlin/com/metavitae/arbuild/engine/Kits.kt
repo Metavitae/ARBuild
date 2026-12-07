@@ -84,9 +84,426 @@ class Kit(
         val SKATEBOARD by lazy { skateboard() }
         /** one kit before each challenge, in mission order */
         val CHALLENGE by lazy { listOf(LADDER, BENCH, WAGON, TOOLBOX, SKATEBOARD) }
-        val ALL by lazy { CHALLENGE + listOf(SKYSCRAPER, LATTICE, TOY_CAR) }
+        /**
+         * 0.9.0 (founder 12-07: "the experience of opening a box of legos and following a manual… each model more challenging
+         * and with more pieces… we need 30 kits"): one row of 30 models, each opening when the one before it is built.
+         * Every new part arrives in the kit that teaches it (bracket, wheel, axle, brace and the side tray).
+         */
+        private val MAKERS: List<() -> Kit> = listOf(
+            { LADDER }, ::stool, { TOOLBOX }, ::birdTable, { WAGON }, ::goKart, { SKATEBOARD }, { BENCH }, { TOY_CAR }, { SKYSCRAPER },
+            ::picnicTable, ::bunkBed, ::gardenArch, ::dumpTruck, { LATTICE }, ::pergola, ::van, ::waterTower, ::lighthouse, ::footbridge,
+            ::gazebo, ::fireTruck, ::grandstand, ::jungleGym, ::marketHall, ::crane, ::house, ::clockTower, ::castleGate, ::grandTower,
+        )
+        val ALL by lazy { MAKERS.map { it() } }
+        /** for the checks: every kit that can't be built, with why */
+        fun problems(): List<String> = MAKERS.mapIndexedNotNull { i, m -> runCatching { m() }.exceptionOrNull()?.let { "#${i + 1}: ${it.message}" } }
         fun byId(id: String?) = ALL.firstOrNull { it.id == id }
         fun forMission(m: Mission) = CHALLENGE.firstOrNull { it.forMission == m.id }
+
+
+        // ------------------------------------------------------------ 0.9.0: the box of 30 (fixed parts: 3, 5, 7, 9-hole beams)
+
+        /** a garden stool: four legs, one rail touching all four, a footrest, a plate seat */
+        private fun stool() = Maker().run {
+            val l = listOf(4 to 5, 8 to 5, 4 to 7, 8 to 7).map { (x, z) -> leg(x, z, 5) }
+            val rail = bm(5, Axis.X, 4, 1, 6); bolt(rail, base, *l.toTypedArray())
+            val foot = bm(5, Axis.X, 4, 3, 4); bolt(foot, l[0], l[1])
+            val seat = p(Kind.PLATE, Axis.X, 4, 6, 5); bolt(seat, *l.toTypedArray())
+            box("stool", "Garden stool", "Taburete de jardín", "Four legs, one seat", "Cuatro patas, un asiento",
+                "One rail touching all four legs locks them to the base, so the seat can't wobble.",
+                "Un riel que toca las cuatro patas las fija a la base, así el asiento no se tambalea.", TestKind.SHAKE)
+        }
+
+        /** a bird table: twin posts on corner brackets, an arm and a plate on top, two perches */
+        private fun birdTable() = Maker().run {
+            val p1 = bm(9, Axis.Y, 5, 1, 5); bolt(p1, base)
+            val p2 = bm(9, Axis.Y, 6, 1, 5); bolt(p2, base, p1)
+            val b1 = p(Kind.BRACKET, Axis.X, 7, 1, 5); bolt(b1, base, p2)
+            val b2 = p(Kind.BRACKET, Axis.X, 2, 1, 5, 1); bolt(b2, base, p1)
+            val per1 = bm(3, Axis.X, 4, 6, 6); bolt(per1, p1, p2)
+            val per2 = bm(3, Axis.X, 4, 6, 4); bolt(per2, p1, p2)
+            val arm = bm(5, Axis.X, 3, 10, 5); bolt(arm, p1, p2)
+            val top = p(Kind.PLATE, Axis.X, 3, 11, 4); bolt(top, arm)
+            box("birdtable", "Bird table", "Comedero de pájaros", "A garden bird table", "Un comedero de jardín",
+                "Two posts bolted together twice act as one thick post. Brackets at the foot keep it from leaning.",
+                "Dos postes atornillados dos veces son un solo poste grueso. Las escuadras al pie evitan que se incline.", TestKind.SHAKE)
+        }
+
+        /** a go-kart: four wheels on hub bolts, a chassis, a floor, a steering column and wheel bar */
+        private fun goKart() = Maker().run {
+            val wa = p(Kind.WHEEL, Axis.Z, 1, 1, 2); val wb = p(Kind.WHEEL, Axis.Z, 5, 1, 2)
+            val f1 = bm(5, Axis.X, 2, 2, 3); hubs(wa, wb)
+            val wc = p(Kind.WHEEL, Axis.Z, 1, 1, 6); val wd = p(Kind.WHEEL, Axis.Z, 5, 1, 6)
+            val f2 = bm(5, Axis.X, 2, 2, 5); hubs(wc, wd)
+            val floor = p(Kind.PLATE, Axis.X, 2, 3, 3); bolt(floor, f1, f2)
+            val col = bm(3, Axis.Y, 6, 4, 4); bolt(col, floor)
+            val bar = bm(3, Axis.Z, 6, 7, 3); bolt(bar, col)
+            box("gokart", "Go-kart", "Go-kart", "A little racing kart", "Un pequeño kart de carreras",
+                "Low and wide rolls fast without tipping. The steering column stands on one bolt.",
+                "Bajo y ancho rueda rápido sin volcarse. La columna del volante va sobre un perno.", TestKind.PUSH)
+        }
+
+        /** a picnic table: four legs, two rails, two top beams, two plates, two seats */
+        private fun picnicTable() = Maker().run {
+            val l = listOf(2 to 4, 8 to 4, 2 to 7, 8 to 7).map { (x, z) -> leg(x, z, 5) }
+            val r1 = bm(7, Axis.X, 2, 1, 5); bolt(r1, base, l[0], l[1])
+            val r2 = bm(7, Axis.X, 2, 1, 6); bolt(r2, base, l[2], l[3])
+            val t1 = bm(7, Axis.X, 2, 6, 4); bolt(t1, l[0], l[1])
+            val t2 = bm(7, Axis.X, 2, 6, 7); bolt(t2, l[2], l[3])
+            val s1 = bm(7, Axis.X, 2, 3, 3); bolt(s1, l[0], l[1])
+            val s2 = bm(7, Axis.X, 2, 3, 8); bolt(s2, l[2], l[3])
+            val pa = p(Kind.PLATE, Axis.Z, 2, 7, 4); bolt(pa, t1, t2)
+            val pb = p(Kind.PLATE, Axis.Z, 5, 7, 4); bolt(pb, t1, t2)
+            box("picnic", "Picnic table", "Mesa de picnic", "A park picnic table", "Una mesa de picnic de parque",
+                "Seats hang off the legs' sides: each one bolted to two locked legs is locked too.",
+                "Los asientos cuelgan del costado de las patas: cada uno atornillado a dos patas fijas queda fijo.", TestKind.SHAKE)
+        }
+
+        /** a bunk bed: four tall posts, rails, two bed frames with plates, a guard rail */
+        private fun bunkBed() = Maker().run {
+            val l = listOf(2 to 3, 10 to 3, 2 to 7, 10 to 7).map { (x, z) -> leg(x, z, 9) }
+            val r1 = bm(9, Axis.X, 2, 1, 4); bolt(r1, base, l[0], l[1])
+            val r2 = bm(9, Axis.X, 2, 1, 6); bolt(r2, base, l[2], l[3])
+            val a1 = bm(9, Axis.X, 2, 4, 4); bolt(a1, l[0], l[1])
+            val a2 = bm(9, Axis.X, 2, 4, 6); bolt(a2, l[2], l[3])
+            val low = p(Kind.PLATE, Axis.X, 4, 5, 4); bolt(low, a1, a2)
+            val b1 = bm(9, Axis.X, 2, 8, 4); bolt(b1, l[0], l[1])
+            val b2 = bm(9, Axis.X, 2, 8, 6); bolt(b2, l[2], l[3])
+            val up = p(Kind.PLATE, Axis.X, 4, 9, 4); bolt(up, b1, b2)
+            val guard = bm(9, Axis.X, 2, 10, 3); bolt(guard, l[0], l[1])
+            box("bunkbed", "Bunk bed", "Litera", "Two beds, one above the other", "Dos camas, una sobre otra",
+                "Tall posts need bracing low and high: each bed frame ties the posts together again.",
+                "Los postes altos necesitan amarre abajo y arriba: cada marco de cama vuelve a unirlos.", TestKind.SHAKE)
+        }
+
+        /** a garden arch: four posts, a rail, two top beams, three slats, four braces */
+        private fun gardenArch() = Maker().run {
+            val l = listOf(2 to 5, 10 to 5, 2 to 7, 10 to 7).map { (x, z) -> leg(x, z, 7) }
+            val rail = bm(9, Axis.X, 2, 1, 6); bolt(rail, base, *l.toTypedArray())
+            val t1 = bm(9, Axis.X, 2, 8, 5); bolt(t1, l[0], l[1])
+            val t2 = bm(9, Axis.X, 2, 8, 7); bolt(t2, l[2], l[3])
+            for (x in intArrayOf(4, 6, 8)) { val sl = bm(3, Axis.Z, x, 9, 5); bolt(sl, t1, t2) }
+            brace(hit(2, 1, 5, 0, 0, -1), hit(5, 8, 5, 0, 0, -1)); brace(hit(10, 1, 5, 0, 0, -1), hit(7, 8, 5, 0, 0, -1))
+            brace(hit(2, 1, 7, 0, 0, 1), hit(5, 8, 7, 0, 0, 1)); brace(hit(10, 1, 7, 0, 0, 1), hit(7, 8, 7, 0, 0, 1))
+            box("arch", "Garden arch", "Arco de jardín", "A rose arch over a path", "Un arco de rosas sobre un camino",
+                "Braces turn the open frames into triangles, and a triangle can't fold.",
+                "Los tirantes vuelven triángulos los marcos abiertos, y un triángulo no se dobla.", TestKind.SHAKE)
+        }
+
+        /** a dump truck: four wheels, a long chassis, two decks, a bed with walls, a cab */
+        private fun dumpTruck() = Maker().run {
+            val wa = p(Kind.WHEEL, Axis.Z, 1, 1, 2); val wb = p(Kind.WHEEL, Axis.Z, 7, 1, 2)
+            val c1 = bm(9, Axis.X, 1, 2, 3); hubs(wa, wb)
+            val wc = p(Kind.WHEEL, Axis.Z, 1, 1, 6); val wd = p(Kind.WHEEL, Axis.Z, 7, 1, 6)
+            val c2 = bm(9, Axis.X, 1, 2, 5); hubs(wc, wd)
+            val d1 = p(Kind.PLATE, Axis.X, 1, 3, 3); bolt(d1, c1, c2)
+            val d2 = p(Kind.PLATE, Axis.X, 6, 3, 3); bolt(d2, c1, c2)
+            val w1 = bm(5, Axis.X, 1, 4, 3); bolt(w1, d1)
+            val w2 = bm(5, Axis.X, 1, 4, 5); bolt(w2, d1)
+            val fw = bm(3, Axis.Z, 6, 4, 3); bolt(fw, d2, w1, w2)
+            val k1 = bm(3, Axis.Y, 7, 4, 3); bolt(k1, d2, fw)
+            val k2 = bm(3, Axis.Y, 7, 4, 5); bolt(k2, d2, fw)
+            val roof = p(Kind.PLATE, Axis.X, 6, 7, 3); bolt(roof, k1, k2)
+            box("dumptruck", "Dump truck", "Camión de volteo", "A building-site truck", "Un camión de obra",
+                "A long chassis carries two decks; the cab's posts lean on the front wall, so they're locked.",
+                "Un chasis largo carga dos plataformas; los postes de la cabina se apoyan en la pared delantera y quedan fijos.", TestKind.PUSH)
+        }
+
+        /** a pergola: four posts, two rails, two top beams, five roof slats, four braces */
+        private fun pergola() = Maker().run {
+            val l = listOf(2 to 2, 10 to 2, 2 to 10, 10 to 10).map { (x, z) -> leg(x, z, 7) }
+            val r1 = bm(9, Axis.X, 2, 1, 3); bolt(r1, base, l[0], l[1])
+            val r2 = bm(9, Axis.X, 2, 1, 9); bolt(r2, base, l[2], l[3])
+            val t1 = bm(9, Axis.X, 2, 8, 2); bolt(t1, l[0], l[1])
+            val t2 = bm(9, Axis.X, 2, 8, 10); bolt(t2, l[2], l[3])
+            for (x in intArrayOf(2, 4, 6, 8, 10)) { val sl = bm(9, Axis.Z, x, 9, 2); bolt(sl, t1, t2) }
+            brace(hit(2, 1, 2, 0, 0, -1), hit(5, 8, 2, 0, 0, -1)); brace(hit(10, 1, 2, 0, 0, -1), hit(7, 8, 2, 0, 0, -1))
+            brace(hit(2, 1, 10, 0, 0, 1), hit(5, 8, 10, 0, 0, 1)); brace(hit(10, 1, 10, 0, 0, 1), hit(7, 8, 10, 0, 0, 1))
+            box("pergola", "Pergola", "Pérgola", "A shady garden roof", "Un techo de sombra para el jardín",
+                "Long slats spread across both top beams; braces at the corners keep the posts square.",
+                "Las tablas largas cruzan las dos vigas de arriba; los tirantes en las esquinas mantienen los postes rectos.", TestKind.SHAKE)
+        }
+
+        /** a water tower: four tall legs, rails low and in the middle, a deck, a tank on four posts, a ladder */
+        private fun waterTower() = Maker().run {
+            val l = listOf(3 to 3, 7 to 3, 3 to 7, 7 to 7).map { (x, z) -> leg(x, z, 9) }
+            val r1 = bm(5, Axis.X, 3, 1, 4); bolt(r1, base, l[0], l[1])
+            val r2 = bm(5, Axis.X, 3, 1, 6); bolt(r2, base, l[2], l[3])
+            val m1 = bm(5, Axis.X, 3, 5, 4); bolt(m1, l[0], l[1])
+            val m2 = bm(5, Axis.X, 3, 5, 6); bolt(m2, l[2], l[3])
+            val ladder = bm(9, Axis.Y, 8, 1, 4); bolt(ladder, base, r1, m1)
+            val t1 = bm(5, Axis.X, 3, 10, 3); bolt(t1, l[0], l[1])
+            val t2 = bm(5, Axis.X, 3, 10, 7); bolt(t2, l[2], l[3])
+            val d1 = p(Kind.PLATE, Axis.X, 3, 11, 3); bolt(d1, t1)
+            val d2 = p(Kind.PLATE, Axis.X, 3, 11, 6); bolt(d2, t2, d1)
+            val posts = listOf(4 to 4, 6 to 4, 4 to 6, 6 to 6).map { (x, z) -> val q = bm(3, Axis.Y, x, 12, z); bolt(q, if (z < 6) d1 else d2); q }
+            val roof = p(Kind.PLATE, Axis.X, 4, 15, 4); bolt(roof, *posts.toTypedArray())
+            box("watertower", "Water tower", "Torre de agua", "A tank high on four legs", "Un tanque en alto sobre cuatro patas",
+                "The heavy tank sits high: rails low and in the middle keep the tall legs from bending.",
+                "El tanque pesado va arriba: rieles abajo y en medio evitan que las patas largas se doblen.", TestKind.SHAKE)
+        }
+
+        /** a delivery van: four wheels, a chassis, a floor, two-high walls, a roof, a front, a bumper, a roof sign */
+        private fun van() = Maker().run {
+            val wa = p(Kind.WHEEL, Axis.Z, 1, 1, 2); val wb = p(Kind.WHEEL, Axis.Z, 7, 1, 2)
+            val c1 = bm(9, Axis.X, 1, 2, 3); hubs(wa, wb)
+            val wc = p(Kind.WHEEL, Axis.Z, 1, 1, 6); val wd = p(Kind.WHEEL, Axis.Z, 7, 1, 6)
+            val c2 = bm(9, Axis.X, 1, 2, 5); hubs(wc, wd)
+            val f1 = p(Kind.PLATE, Axis.X, 1, 3, 3); bolt(f1, c1, c2)
+            val f2 = p(Kind.PLATE, Axis.X, 6, 3, 3); bolt(f2, c1, c2)
+            val lw1 = bm(9, Axis.X, 1, 4, 3); bolt(lw1, f1, f2)
+            val lw2 = bm(9, Axis.X, 1, 4, 5); bolt(lw2, f1, f2)
+            val uw1 = bm(9, Axis.X, 1, 5, 3); bolt(uw1, lw1)
+            val uw2 = bm(9, Axis.X, 1, 5, 5); bolt(uw2, lw2)
+            val front = bm(3, Axis.Z, 10, 4, 3); bolt(front, f2, lw1, lw2)
+            val r1 = p(Kind.PLATE, Axis.X, 1, 6, 3); bolt(r1, uw1, uw2)
+            val r2 = p(Kind.PLATE, Axis.X, 6, 6, 3); bolt(r2, uw1, uw2)
+            val bump = bm(3, Axis.Z, 10, 2, 3); bolt(bump, c1, c2)
+            val sign = bm(3, Axis.X, 4, 7, 4); bolt(sign, r1)
+            box("van", "Delivery van", "Camioneta de reparto", "A box van for parcels", "Una camioneta de caja para paquetes",
+                "Walls bolted to the floor and the roof make a box, and a box is stiff.",
+                "Las paredes atornilladas al piso y al techo forman una caja, y una caja es rígida.", TestKind.PUSH)
+        }
+
+        /** a lighthouse: two storeys of four legs, decks, a gallery rail, a lantern, braces */
+        private fun lighthouse() = Maker().run {
+            val l = listOf(4 to 4, 6 to 4, 4 to 6, 6 to 6).map { (x, z) -> leg(x, z, 9) }
+            val rail = bm(3, Axis.X, 4, 1, 5); bolt(rail, base, *l.toTypedArray())
+            brace(hit(4, 1, 4, 0, 0, -1), hit(6, 5, 4, 0, 0, -1)); brace(hit(4, 1, 6, 0, 0, 1), hit(6, 5, 6, 0, 0, 1))
+            val d1 = p(Kind.PLATE, Axis.X, 3, 10, 4); bolt(d1, *l.toTypedArray())
+            val u = listOf(4 to 4, 6 to 4, 4 to 6, 6 to 6).map { (x, z) -> val q = bm(5, Axis.Y, x, 11, z); bolt(q, d1); q }
+            val g1 = bm(5, Axis.X, 3, 11, 3); bolt(g1, u[0], u[1])
+            val g2 = bm(5, Axis.X, 3, 11, 7); bolt(g2, u[2], u[3])
+            val d2 = p(Kind.PLATE, Axis.X, 3, 16, 4); bolt(d2, *u.toTypedArray())
+            val lan = listOf(4 to 4, 6 to 4, 4 to 6, 6 to 6).map { (x, z) -> val q = bm(3, Axis.Y, x, 17, z); bolt(q, d2); q }
+            val cap = p(Kind.PLATE, Axis.X, 3, 20, 4); bolt(cap, *lan.toTypedArray())
+            box("lighthouse", "Lighthouse", "Faro", "A tall light by the sea", "Una luz alta junto al mar",
+                "Each storey stands on a deck bolted to the one below; the braces at the foot stop the sway.",
+                "Cada piso se apoya en una plataforma atornillada a la de abajo; los tirantes al pie frenan el vaivén.", TestKind.SHAKE)
+        }
+
+        /** a footbridge: four legs, a rail, a deck on two beams, posts and handrails, braces */
+        private fun footbridge() = Maker().run {
+            val l = listOf(1 to 4, 9 to 4, 1 to 6, 9 to 6).map { (x, z) -> leg(x, z, 5) }
+            val rail = bm(9, Axis.X, 1, 1, 5); bolt(rail, base, *l.toTypedArray())
+            val b1 = bm(9, Axis.X, 1, 6, 4); bolt(b1, l[0], l[1])
+            val b2 = bm(9, Axis.X, 1, 6, 6); bolt(b2, l[2], l[3])
+            brace(hit(1, 1, 4, 0, 0, -1), hit(4, 6, 4, 0, 0, -1)); brace(hit(9, 1, 4, 0, 0, -1), hit(6, 6, 4, 0, 0, -1))
+            brace(hit(1, 1, 6, 0, 0, 1), hit(4, 6, 6, 0, 0, 1)); brace(hit(9, 1, 6, 0, 0, 1), hit(6, 6, 6, 0, 0, 1))
+            val d1 = p(Kind.PLATE, Axis.X, 1, 7, 4); bolt(d1, b1, b2)
+            val d2 = p(Kind.PLATE, Axis.X, 6, 7, 4); bolt(d2, b1, b2)
+            val ps = listOf(1 to 4, 5 to 4, 9 to 4, 1 to 6, 5 to 6, 9 to 6).map { (x, z) -> val q = bm(3, Axis.Y, x, 8, z); bolt(q, if (x < 6) d1 else d2); q }
+            val h1 = bm(9, Axis.X, 1, 11, 4); bolt(h1, ps[0], ps[2])
+            val h2 = bm(9, Axis.X, 1, 11, 6); bolt(h2, ps[3], ps[5])
+            box("footbridge", "Footbridge", "Puente peatonal", "A walkway on two piers", "Un paso peatonal sobre dos pilares",
+                "The deck beams span from pier to pier; handrails on posts make it safe to cross.",
+                "Las vigas del paso van de pilar a pilar; los pasamanos sobre postes lo hacen seguro.", TestKind.SHAKE)
+        }
+
+        /** a gazebo: four posts, rails, top beams, cross beams, a roof of four plates, braces, benches */
+        private fun gazebo() = Maker().run {
+            val l = listOf(2 to 2, 8 to 2, 2 to 8, 8 to 8).map { (x, z) -> leg(x, z, 7) }
+            val r1 = bm(7, Axis.X, 2, 1, 3); bolt(r1, base, l[0], l[1])
+            val r2 = bm(7, Axis.X, 2, 1, 7); bolt(r2, base, l[2], l[3])
+            val s1 = bm(7, Axis.X, 2, 3, 3); bolt(s1, l[0], l[1])
+            val s2 = bm(7, Axis.X, 2, 3, 7); bolt(s2, l[2], l[3])
+            val sb = bm(7, Axis.X, 2, 2, 3); bolt(sb, r1, s1)
+            val t1 = bm(7, Axis.X, 2, 8, 2); bolt(t1, l[0], l[1])
+            val t2 = bm(7, Axis.X, 2, 8, 8); bolt(t2, l[2], l[3])
+            brace(hit(2, 1, 2, 0, 0, -1), hit(4, 8, 2, 0, 0, -1)); brace(hit(8, 1, 2, 0, 0, -1), hit(6, 8, 2, 0, 0, -1))
+            brace(hit(2, 1, 8, 0, 0, 1), hit(4, 8, 8, 0, 0, 1)); brace(hit(8, 1, 8, 0, 0, 1), hit(6, 8, 8, 0, 0, 1))
+            val cr = intArrayOf(2, 5, 8).map { x -> val q = bm(7, Axis.Z, x, 9, 2); bolt(q, t1, t2); q }
+            for ((x, z) in listOf(2 to 2, 2 to 5, 7 to 2, 7 to 5)) { val pl = p(Kind.PLATE, Axis.X, x, 10, z); bolt(pl, *cr.filter { it.x in x..x + 4 }.toTypedArray()) }
+            box("gazebo", "Gazebo", "Quiosco", "A garden pavilion with a roof", "Un quiosco de jardín con techo",
+                "Cross beams carry the roof plates; four braces and the benches keep the posts upright.",
+                "Las vigas cruzadas cargan las placas del techo; cuatro tirantes y las bancas mantienen los postes rectos.", TestKind.SHAKE)
+        }
+
+        /** a fire truck: six wheels, a chassis, decks, a cab, a bed with a ladder on top, a bumper, a siren */
+        private fun fireTruck() = Maker().run {
+            val wa = p(Kind.WHEEL, Axis.Z, 1, 1, 2); val wb = p(Kind.WHEEL, Axis.Z, 4, 1, 2); val we = p(Kind.WHEEL, Axis.Z, 7, 1, 2)
+            val c1 = bm(9, Axis.X, 1, 2, 3); hubs(wa, wb, we)
+            val wc = p(Kind.WHEEL, Axis.Z, 1, 1, 6); val wd = p(Kind.WHEEL, Axis.Z, 4, 1, 6); val wf = p(Kind.WHEEL, Axis.Z, 7, 1, 6)
+            val c2 = bm(9, Axis.X, 1, 2, 5); hubs(wc, wd, wf)
+            val d1 = p(Kind.PLATE, Axis.X, 1, 3, 3); bolt(d1, c1, c2)
+            val d2 = p(Kind.PLATE, Axis.X, 6, 3, 3); bolt(d2, c1, c2)
+            val w1 = bm(5, Axis.X, 1, 4, 3); bolt(w1, d1)
+            val w2 = bm(5, Axis.X, 1, 4, 5); bolt(w2, d1)
+            val fw = bm(3, Axis.Z, 6, 4, 3); bolt(fw, d2, w1, w2)
+            val k1 = bm(3, Axis.Y, 7, 4, 3); bolt(k1, d2, fw)
+            val k2 = bm(3, Axis.Y, 7, 4, 5); bolt(k2, d2, fw)
+            val roof = p(Kind.PLATE, Axis.X, 6, 7, 3); bolt(roof, k1, k2)
+            val lr1 = bm(5, Axis.X, 1, 5, 3); bolt(lr1, w1)
+            val lr2 = bm(5, Axis.X, 1, 5, 5); bolt(lr2, w2)
+            for (x in intArrayOf(1, 3, 5)) { val rung = bm(3, Axis.Z, x, 6, 3); bolt(rung, lr1, lr2) }
+            val bump = bm(3, Axis.Z, 10, 2, 3); bolt(bump, c1, c2)
+            val siren = bm(3, Axis.X, 7, 8, 4); bolt(siren, roof)
+            box("firetruck", "Fire truck", "Camión de bomberos", "A six-wheeled fire engine with a ladder", "Un camión de bomberos de seis ruedas con escalera",
+                "Six wheels share the weight of a long truck; the ladder is a frame of rails and rungs.",
+                "Seis ruedas reparten el peso de un camión largo; la escalera es un marco de rieles y peldaños.", TestKind.PUSH)
+        }
+
+        /** a jungle gym: nine posts, rails, a top grid, monkey bars, four braces */
+        private fun jungleGym() = Maker().run {
+            val l = ArrayList<Piece>()
+            for (z in intArrayOf(2, 6, 10)) for (x in intArrayOf(2, 6, 10)) l += leg(x, z, 9)
+            val r1 = bm(9, Axis.X, 2, 1, 3); bolt(r1, base, l[0], l[1], l[2])
+            val r2 = bm(9, Axis.X, 2, 1, 5); bolt(r2, base, l[3], l[4], l[5])
+            val r3 = bm(9, Axis.X, 2, 1, 9); bolt(r3, base, l[6], l[7], l[8])
+            val t = intArrayOf(2, 6, 10).mapIndexed { i, z -> val q = bm(9, Axis.X, 2, 10, z); bolt(q, l[i * 3], l[i * 3 + 1], l[i * 3 + 2]); q }
+            for (x in intArrayOf(2, 4, 6, 8, 10)) { val c = bm(9, Axis.Z, x, 11, 2); bolt(c, *t.toTypedArray()) }
+            brace(hit(2, 1, 2, 0, 0, -1), hit(6, 10, 2, 0, 0, -1)); brace(hit(10, 1, 2, 0, 0, -1), hit(7, 10, 2, 0, 0, -1))
+            brace(hit(2, 1, 10, 0, 0, 1), hit(6, 10, 10, 0, 0, 1)); brace(hit(10, 1, 10, 0, 0, 1), hit(7, 10, 10, 0, 0, 1))
+            box("junglegym", "Jungle gym", "Escaladora", "A climbing frame for a playground", "Una estructura para trepar en el parque",
+                "A grid of posts and beams: every crossing is bolted, so the whole frame is one solid piece.",
+                "Una cuadrícula de postes y vigas: cada cruce va atornillado, así todo el marco es una sola pieza.", TestKind.SHAKE)
+        }
+
+        /** a grandstand: three rows of posts stepping up, rails, tier beams, seat plates, side braces, a back rail */
+        private fun grandstand() = Maker().run {
+            val rows = listOf(2 to 3, 5 to 5, 8 to 7)   // z to height
+            val l = rows.map { (z, h) -> listOf(leg(1, z, h), leg(9, z, h)) }
+            val ra = bm(9, Axis.X, 1, 1, 3); bolt(ra, base, l[0][0], l[0][1])
+            val rb = bm(9, Axis.X, 1, 1, 6); bolt(rb, base, l[1][0], l[1][1])
+            val rc = bm(9, Axis.X, 1, 1, 7); bolt(rc, base, l[2][0], l[2][1], rb)
+            val tiers = rows.mapIndexed { i, (z, h) -> val q = bm(9, Axis.X, 1, h + 1, z); bolt(q, l[i][0], l[i][1]); q }
+            for ((i, t) in tiers.withIndex()) { val y = t.y + 1; val z0 = t.z - 1
+                val a = p(Kind.PLATE, Axis.X, 1, y, z0); bolt(a, t); val c = p(Kind.PLATE, Axis.X, 6, y, z0); bolt(c, t, a)
+                if (i == 2) { val q1 = bm(3, Axis.Y, 1, y + 1, z0 + 2); bolt(q1, a); val q2 = bm(3, Axis.Y, 9, y + 1, z0 + 2); bolt(q2, c)
+                              val back = bm(9, Axis.X, 1, y + 4, z0 + 2); bolt(back, q1, q2) } }
+            brace(hit(1, 1, 2, -1, 0, 0), hit(1, 6, 5, -1, 0, 0)); brace(hit(9, 1, 2, 1, 0, 0), hit(9, 6, 5, 1, 0, 0))
+            box("grandstand", "Grandstand", "Tribuna", "Stepped seats by a sports field", "Gradas escalonadas junto a una cancha",
+                "Each row of seats stands a step higher than the one in front, on its own posts.",
+                "Cada fila de asientos queda un escalón más alta que la de enfrente, sobre sus propios postes.", TestKind.SHAKE)
+        }
+
+        /** a market hall: six posts, rails, counters, top beams, five cross beams, a roof of four plates, braces */
+        private fun marketHall() = Maker().run {
+            val f = listOf(1, 5, 9).map { x -> leg(x, 2, 7) }; val bk = listOf(1, 5, 9).map { x -> leg(x, 8, 7) }
+            val r1 = bm(9, Axis.X, 1, 1, 3); bolt(r1, base, *f.toTypedArray())
+            val r2 = bm(9, Axis.X, 1, 1, 7); bolt(r2, base, *bk.toTypedArray())
+            val k1 = bm(9, Axis.X, 1, 3, 3); bolt(k1, *f.toTypedArray())
+            val k2 = bm(9, Axis.X, 1, 3, 7); bolt(k2, *bk.toTypedArray())
+            val top = p(Kind.PLATE, Axis.X, 1, 4, 3); bolt(top, k1)
+            val t1 = bm(9, Axis.X, 1, 8, 2); bolt(t1, *f.toTypedArray())
+            val t2 = bm(9, Axis.X, 1, 8, 8); bolt(t2, *bk.toTypedArray())
+            brace(hit(1, 1, 2, 0, 0, -1), hit(3, 8, 2, 0, 0, -1)); brace(hit(9, 1, 2, 0, 0, -1), hit(7, 8, 2, 0, 0, -1))
+            brace(hit(1, 1, 8, 0, 0, 1), hit(3, 8, 8, 0, 0, 1)); brace(hit(9, 1, 8, 0, 0, 1), hit(7, 8, 8, 0, 0, 1))
+            val cr = intArrayOf(1, 3, 5, 7, 9).map { x -> val q = bm(7, Axis.Z, x, 9, 2); bolt(q, t1, t2); q }
+            for ((x, z) in listOf(1 to 2, 1 to 5, 6 to 2, 6 to 5)) { val pl = p(Kind.PLATE, Axis.X, x, 10, z); bolt(pl, *cr.filter { it.x in x..x + 4 }.toTypedArray()) }
+            box("market", "Market hall", "Mercado", "An open market roof on six posts", "Un techo de mercado abierto sobre seis postes",
+                "Six posts share a big roof; the counters and braces tie them into one frame.",
+                "Seis postes comparten un techo grande; los mostradores y tirantes los unen en un solo marco.", TestKind.SHAKE)
+        }
+
+        /** a two-storey house: six posts, rails, a first floor, top beams, cross beams, a roof, a ridge, a chimney, braces */
+        private fun house() = Maker().run {
+            val f = listOf(1, 5, 9).map { x -> leg(x, 2, 9) }; val bk = listOf(1, 5, 9).map { x -> leg(x, 8, 9) }
+            val r1 = bm(9, Axis.X, 1, 1, 3); bolt(r1, base, *f.toTypedArray())
+            val r2 = bm(9, Axis.X, 1, 1, 7); bolt(r2, base, *bk.toTypedArray())
+            val j1 = bm(9, Axis.X, 1, 5, 3); bolt(j1, *f.toTypedArray())
+            val j2 = bm(9, Axis.X, 1, 5, 7); bolt(j2, *bk.toTypedArray())
+            for (x in intArrayOf(1, 4, 7)) { val fl = p(Kind.PLATE, Axis.Z, x, 6, 3); bolt(fl, j1, j2) }
+            val t1 = bm(9, Axis.X, 1, 10, 2); bolt(t1, *f.toTypedArray())
+            val t2 = bm(9, Axis.X, 1, 10, 8); bolt(t2, *bk.toTypedArray())
+            brace(hit(1, 1, 2, 0, 0, -1), hit(3, 10, 2, 0, 0, -1)); brace(hit(9, 1, 2, 0, 0, -1), hit(7, 10, 2, 0, 0, -1))
+            brace(hit(1, 1, 8, 0, 0, 1), hit(3, 10, 8, 0, 0, 1)); brace(hit(9, 1, 8, 0, 0, 1), hit(7, 10, 8, 0, 0, 1))
+            val cr = intArrayOf(1, 5, 9).map { x -> val q = bm(7, Axis.Z, x, 11, 2); bolt(q, t1, t2); q }
+            val roofs = listOf(1 to 2, 1 to 5, 6 to 2, 6 to 5).map { (x, z) -> val pl = p(Kind.PLATE, Axis.X, x, 12, z); bolt(pl, *cr.filter { it.x in x..x + 4 }.toTypedArray()); pl }
+            val ridge = bm(9, Axis.X, 1, 13, 4); bolt(ridge, roofs[0], roofs[2])
+            val chim = bm(3, Axis.Y, 8, 13, 2); bolt(chim, roofs[2])
+            box("house", "Two-storey house", "Casa de dos pisos", "A house frame with an upstairs floor", "El armazón de una casa con planta alta",
+                "Joists carry the upstairs floor halfway up the posts; the roof sits on cross beams.",
+                "Las vigas del entrepiso cargan la planta alta a media altura; el techo va sobre vigas cruzadas.", TestKind.SHAKE)
+        }
+
+        /** a clock tower: a braced lower frame, a deck, an upper tower on it, a roof */
+        private fun clockTower() = Maker().run {
+            val l = listOf(3 to 3, 9 to 3, 3 to 9, 9 to 9).map { (x, z) -> leg(x, z, 9) }
+            val r1 = bm(7, Axis.X, 3, 1, 4); bolt(r1, base, l[0], l[1])
+            val r2 = bm(7, Axis.X, 3, 1, 8); bolt(r2, base, l[2], l[3])
+            val m1 = bm(7, Axis.X, 3, 5, 4); bolt(m1, l[0], l[1])
+            val m2 = bm(7, Axis.X, 3, 5, 8); bolt(m2, l[2], l[3])
+            val t1 = bm(7, Axis.X, 3, 10, 3); bolt(t1, l[0], l[1])
+            val t2 = bm(7, Axis.X, 3, 10, 9); bolt(t2, l[2], l[3])
+            brace(hit(3, 1, 3, 0, 0, -1), hit(5, 10, 3, 0, 0, -1)); brace(hit(9, 1, 3, 0, 0, -1), hit(7, 10, 3, 0, 0, -1))
+            brace(hit(3, 1, 9, 0, 0, 1), hit(5, 10, 9, 0, 0, 1)); brace(hit(9, 1, 9, 0, 0, 1), hit(7, 10, 9, 0, 0, 1))
+            val cr = intArrayOf(3, 6, 9).map { x -> val q = bm(7, Axis.Z, x, 11, 3); bolt(q, t1, t2); q }
+            val dk = intArrayOf(3, 6, 9).mapIndexed { i, x -> val pl = p(Kind.PLATE, Axis.Z, x, 12, 3); bolt(pl, cr[i]); pl }
+            val u = listOf(4 to 4, 8 to 4, 4 to 7, 8 to 7).map { (x, z) -> val q = bm(9, Axis.Y, x, 13, z); bolt(q, if (x < 6) dk[0] else dk[1]); q }
+            val ur1 = bm(5, Axis.X, 4, 17, 5); bolt(ur1, u[0], u[1])
+            val ur2 = bm(5, Axis.X, 4, 17, 6); bolt(ur2, u[2], u[3])
+            val c1 = p(Kind.PLATE, Axis.X, 4, 22, 4); bolt(c1, u[0], u[1])
+            val c2 = p(Kind.PLATE, Axis.X, 4, 22, 7); bolt(c2, u[2], u[3])
+            box("clocktower", "Clock tower", "Torre del reloj", "A tall town tower on a wide frame", "Una torre alta de pueblo sobre un marco ancho",
+                "A wide, braced frame below carries a narrower tower above: weight low, top light.",
+                "Un marco ancho y arriostrado abajo carga una torre más angosta arriba: el peso abajo, arriba ligero.", TestKind.SHAKE)
+        }
+
+        /** a tower crane (standing still): two braced tower sections, decks, a long jib, a hook line, ballast */
+        private fun crane() = Maker().run {
+            val bal1 = p(Kind.PLATE, Axis.X, 6, 1, 1); bolt(bal1, base)
+            val bal2 = p(Kind.PLATE, Axis.X, 6, 1, 6); bolt(bal2, base)
+            val l = listOf(2 to 2, 4 to 2, 2 to 4, 4 to 4).map { (x, z) -> leg(x, z, 9) }
+            val rail = bm(3, Axis.X, 2, 1, 3); bolt(rail, base, *l.toTypedArray())
+            brace(hit(2, 1, 2, 0, 0, -1), hit(4, 9, 2, 0, 0, -1)); brace(hit(2, 1, 4, 0, 0, 1), hit(4, 9, 4, 0, 0, 1))
+            brace(hit(2, 1, 2, -1, 0, 0), hit(2, 9, 4, -1, 0, 0)); brace(hit(4, 1, 2, 1, 0, 0), hit(4, 9, 4, 1, 0, 0))
+            val d1 = p(Kind.PLATE, Axis.X, 2, 10, 2); bolt(d1, *l.toTypedArray())
+            val u = listOf(2 to 2, 4 to 2, 2 to 4, 4 to 4).map { (x, z) -> val q = bm(9, Axis.Y, x, 11, z); bolt(q, d1); q }
+            val ur = bm(3, Axis.X, 2, 11, 3); bolt(ur, d1, *u.toTypedArray())
+            brace(hit(2, 11, 2, 0, 0, -1), hit(4, 19, 2, 0, 0, -1)); brace(hit(2, 11, 4, 0, 0, 1), hit(4, 19, 4, 0, 0, 1))
+            brace(hit(2, 11, 2, -1, 0, 0), hit(2, 19, 4, -1, 0, 0)); brace(hit(4, 11, 2, 1, 0, 0), hit(4, 19, 4, 1, 0, 0))
+            val d2 = p(Kind.PLATE, Axis.X, 2, 20, 2); bolt(d2, *u.toTypedArray())
+            val j1 = bm(9, Axis.X, 2, 21, 2); bolt(j1, d2)
+            val j2 = bm(9, Axis.X, 2, 21, 4); bolt(j2, d2)
+            val j3 = bm(9, Axis.X, 2, 21, 3); bolt(j3, d2, j1, j2)
+            val hook = bm(5, Axis.Y, 9, 16, 3); bolt(hook, j3)
+            box("crane", "Tower crane", "Grúa torre", "A building-site crane, standing still", "Una grúa de obra, quieta",
+                "A long arm reaching out tries to tip the tower: a locked, braced tower and heavy ballast plates hold it.",
+                "Un brazo largo hacia afuera intenta volcar la torre: una torre fija y arriostrada y placas de lastre la sostienen.", TestKind.SHAKE)
+        }
+
+        /** a castle gate: two braced towers, a wall walk across, battlements front and back */
+        private fun castleGate() = Maker().run {
+            val lt = listOf(1 to 3, 3 to 3, 1 to 5, 3 to 5).map { (x, z) -> leg(x, z, 9) }
+            val rt = listOf(8 to 3, 10 to 3, 8 to 5, 10 to 5).map { (x, z) -> leg(x, z, 9) }
+            val r1 = bm(3, Axis.X, 1, 1, 4); bolt(r1, base, *lt.toTypedArray())
+            val r2 = bm(3, Axis.X, 8, 1, 4); bolt(r2, base, *rt.toTypedArray())
+            brace(hit(1, 1, 3, 0, 0, -1), hit(3, 9, 3, 0, 0, -1)); brace(hit(1, 1, 5, 0, 0, 1), hit(3, 9, 5, 0, 0, 1))
+            brace(hit(8, 1, 3, 0, 0, -1), hit(10, 9, 3, 0, 0, -1)); brace(hit(8, 1, 5, 0, 0, 1), hit(10, 9, 5, 0, 0, 1))
+            brace(hit(1, 1, 3, -1, 0, 0), hit(1, 9, 5, -1, 0, 0)); brace(hit(10, 1, 3, 1, 0, 0), hit(10, 9, 5, 1, 0, 0))
+            val pl = p(Kind.PLATE, Axis.X, 1, 10, 3); bolt(pl, *lt.toTypedArray())
+            val pr = p(Kind.PLATE, Axis.X, 6, 10, 3); bolt(pr, *rt.toTypedArray())
+            val w1 = bm(9, Axis.X, 1, 11, 3); bolt(w1, pl, pr)
+            val w2 = bm(9, Axis.X, 1, 11, 5); bolt(w2, pl, pr)
+            for (z in intArrayOf(3, 5)) for (x in intArrayOf(1, 3, 5, 7, 9)) { val m = bm(3, Axis.Y, x, 12, z); bolt(m, if (z == 3) w1 else w2) }
+            box("castle", "Castle gate", "Puerta del castillo", "Two towers and a wall walk", "Dos torres y un adarve",
+                "The wall walk is two beams spanning both towers' decks, bolted at each end: a bridge high in the air.",
+                "El adarve son dos vigas que cruzan las plataformas de ambas torres, atornilladas en cada punta: un puente en lo alto.", TestKind.SHAKE)
+        }
+
+        /** a grand lattice tower: a braced lower stage with two rings, a deck, a braced upper stage, a roof and a spire */
+        private fun grandTower() = Maker().run {
+            val l = listOf(3 to 3, 9 to 3, 3 to 9, 9 to 9).map { (x, z) -> leg(x, z, 9) }
+            for (y in intArrayOf(5, 9)) {
+                val f = bm(5, Axis.X, 4, y, 3); bolt(f, l[0], l[1]); val b = bm(5, Axis.X, 4, y, 9); bolt(b, l[2], l[3])
+                val le = bm(5, Axis.Z, 3, y, 4); bolt(le, l[0], l[2]); val ri = bm(5, Axis.Z, 9, y, 4); bolt(ri, l[1], l[3])
+            }
+            brace(hit(3, 1, 3, 0, 0, -1), hit(8, 9, 3, 0, 0, -1)); brace(hit(9, 1, 9, 0, 0, 1), hit(4, 9, 9, 0, 0, 1))
+            brace(hit(3, 1, 9, -1, 0, 0), hit(3, 9, 4, -1, 0, 0)); brace(hit(9, 1, 3, 1, 0, 0), hit(9, 9, 8, 1, 0, 0))
+            val cr = intArrayOf(3, 6, 9).map { x -> val q = bm(7, Axis.Z, x, 10, 3); boltDown(q); q }
+            val dk = intArrayOf(3, 6, 9).mapIndexed { i, x -> val pl = p(Kind.PLATE, Axis.Z, x, 11, 3); bolt(pl, cr[i]); pl }
+            val u = listOf(4 to 4, 8 to 4, 4 to 7, 8 to 7).map { (x, z) -> val q = bm(9, Axis.Y, x, 12, z); bolt(q, if (x < 6) dk[0] else dk[1]); q }
+            val ur1 = bm(5, Axis.X, 4, 13, 5); bolt(ur1, u[0], u[1])
+            val ur2 = bm(5, Axis.X, 4, 13, 6); bolt(ur2, u[2], u[3])
+            brace(hit(4, 12, 4, 0, 0, -1), hit(8, 20, 4, 0, 0, -1)); brace(hit(4, 12, 7, 0, 0, 1), hit(8, 20, 7, 0, 0, 1))
+            val c1 = p(Kind.PLATE, Axis.X, 4, 21, 4); bolt(c1, u[0], u[1])
+            val c2 = p(Kind.PLATE, Axis.X, 4, 21, 7); bolt(c2, u[2], u[3])
+            val spire = bm(5, Axis.Y, 6, 22, 5); bolt(spire, c1)
+            box("grandtower", "Grand iron tower", "Gran torre de hierro", "A two-stage iron lattice tower", "Una torre de celosía de hierro de dos etapas",
+                "Two stages, each a braced box: the wide one carries the narrow one, rings tie the legs every few holes.",
+                "Dos etapas, cada una una caja arriostrada: la ancha carga a la angosta, los anillos amarran las patas cada pocos agujeros.", TestKind.SHAKE)
+        }
 
         // ------------------------------------------------------------ 0.8.0: the challenge kits
 
@@ -238,7 +655,12 @@ class Kit(
             val deck = pt(Kind.PLATE, Axis.X, 2, 1, 2)
             val bar = pt(Kind.BEAM3, Axis.Z, 3, 2, 2); boltT(bar, deck)
             val ids = attach(0, 2, 1)
-            bolt(b.piece(ids[deck.id]!!)!!, f1, f2)
+            val dk = b.piece(ids[deck.id]!!)!!
+            bolt(dk, f1, f2)
+            // 0.9.0: bumpers and a windscreen, so the box grows steadily (11 pieces)
+            val fb = bm(3, Axis.Z, 7, 2, 3); bolt(fb, f1, f2)
+            val rb = bm(3, Axis.Z, 1, 2, 3); bolt(rb, f1, f2)
+            val ws = bm(3, Axis.Z, 6, 4, 3); bolt(ws, dk)
             Kit("car", KitSet.MOVERS, "Toy car", "Carrito de juguete",
                 "A classic toy car", "Un carrito de juguete clásico",
                 "Each wheel turns on one bolt through its hub, so the car rolls instead of sliding. Four wheels, low and wide, keep it from tipping.",
@@ -269,6 +691,19 @@ private class Maker {
         val p = b.placeBeam(x, y, z, ax, len) ?: error("kit: beam $len at $x,$y,$z $ax does not fit")
         steps.add(KitStep(p, emptyList())); return p
     }
+
+    /** 0.9.0: a fixed beam from the box: 3, 5, 7 or 9 holes */
+    fun bm(len: Int, ax: Axis, x: Int, y: Int, z: Int): Piece { require(len in intArrayOf(3, 5, 7, 9)) { "kit: a $len-hole beam is not in the box" }; return beam(x, y, z, ax, len) }
+    /** a standing leg of [h] holes on the base, bolted down (one bolt: it needs a rail to lock it) */
+    fun leg(x: Int, z: Int, h: Int): Piece { val l = bm(h, Axis.Y, x, 1, z); bolt(l, base); return l }
+    /** bolt [p] to every piece right under it */
+    fun boltDown(p: Piece) {
+        val ids = p.cells().mapNotNull { b.at(it[0], it[1] - 1, it[2]) }.filter { it != p.id }.distinct()
+        bolt(p, *ids.map { b.piece(it)!! }.toTypedArray())
+    }
+    /** a box kit (no mission): the steps so far */
+    fun box(id: String, t: String, tEs: String, ins: String, insEs: String, les: String, lesEs: String, test: TestKind) =
+        Kit(id, KitSet.LANDMARKS, t, tEs, ins, insEs, les, lesEs, test, steps.toList())
 
     /** a piece on the side tray */
     fun pt(k: Kind, ax: Axis, x: Int, y: Int, z: Int, flip: Int = 0): Piece {

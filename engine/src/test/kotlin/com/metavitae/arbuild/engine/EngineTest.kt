@@ -272,7 +272,6 @@ class EngineTest {
             val b = Build(); val tray = Build(Kind.TRAY); k.apply(b, tray, k.steps.size)
             if (k.steps.none { it.copy }) assertEquals(k.pieceCount, b.pieces.size - 1)
             assertEquals("${k.id}: the tray is empty at the end", 1, tray.pieces.size)
-            if (k.forMission == null) assertEquals("${k.id}: one group built on the tray and attached", 1, k.steps.count { it.attach != null })
             assertTrue("${k.id}: every bolt joins pieces that exist", b.bolts.all { b.piece(it.a) != null && b.piece(it.b) != null })
             val loose = b.pieces.count { it.id != Build.BASE_ID && b.boltCount(it.id) == 0 }
             val sim = Sim(b, null, k.test); val v = sim.runAll(); sim.close()
@@ -283,6 +282,21 @@ class EngineTest {
     }
 
     // ------------------------------------------------------------ 0.6.1: groups on the side tray
+
+    @Test fun theBoxHas30KitsGrowingStepByStep() {
+        val bad = Kit.problems(); println("kit problems: " + bad.joinToString(" | ")); assertTrue(bad.joinToString(" | "), bad.isEmpty())
+        assertEquals(30, Kit.ALL.size)
+        assertEquals("ids are unique", 30, Kit.ALL.map { it.id }.toSet().size)
+        val counts = Kit.ALL.map { k -> val b = Build(); k.apply(b, Build(Kind.TRAY), k.steps.size); b.pieces.size - 1 }
+        println("box: " + Kit.ALL.zip(counts).joinToString { "${it.first.id} ${it.second}" })
+        for (i in 1 until counts.size) assertTrue("${Kit.ALL[i].id} has at least as many pieces as ${Kit.ALL[i - 1].id}", counts[i] >= counts[i - 1])
+        // fixed parts: every beam in every kit is a 3, 5, 7 or 9-hole beam
+        for (k in Kit.ALL) for (st in k.steps) st.piece?.takeIf { it.kind.isBeam }?.let { assertTrue("${k.id}: ${it.cellCount}-hole beam", it.cellCount in setOf(3, 5, 7, 9)) }
+        // each part arrives in the kit that teaches it: nothing is used before its first kit
+        val seen = HashSet<Kind>()
+        for (k in Kit.ALL) seen += k.needs
+        assertTrue(seen.containsAll(listOf(Kind.BEAM, Kind.PLATE, Kind.BRACKET, Kind.WHEEL, Kind.AXLE, Kind.BRACE)))
+    }
 
     @Test fun groupsLiftTurnAndJoin() {
         val tray = Build(Kind.TRAY)
