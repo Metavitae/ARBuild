@@ -52,7 +52,7 @@ import java.util.Locale
 class GameActivity : Activity() {
     companion object {
         const val G_BASE = 0; const val G_TOOL9 = 1; const val G_PLACED = 2; const val G_TOOLBOLT = 3; const val G_BOLTED = 4; const val G_TEST = 5
-        const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5; const val H_BRACE = 6; const val H_TOO_CLOSE = 7; const val H_SLIDE = 8
+        const val H_NONE = 0; const val H_SEARCH = 1; const val H_TAP_BASE = 2; const val H_LOST = 3; const val H_NO_ROOM = 4; const val H_NO_BOLT = 5; const val H_BRACE = 6; const val H_CORD = 9; const val H_TOO_CLOSE = 7; const val H_SLIDE = 8
         const val KH_TOOL = 0; const val KH_GHOST = 1; const val KH_BOLT = 2; const val KH_DONE = 3
         const val KH_SHAPE = 4; const val KH_ON_BASE = 5; const val KH_NO_ROOM_KIT = 6; const val KH_MOVE_FIRST = 7; const val KH_TAKE = 8
         const val ICON_PIECE = 0; const val ICON_BOLT = 1; const val ICON_GROUP = 2
@@ -141,8 +141,10 @@ class GameActivity : Activity() {
     private fun won(m: Mission) = prefs.getBoolean("won_${m.id}", false)
     // ---- 0.8.0 (founder 12-01): the screen grows with the kits. You start with the Beam and the Bolt; each challenge kit
     // brings in the pieces it teaches, and the side tray (groups) arrives with the park bench.
-    private val ORDER = listOf(Kind.BEAM, Kind.PLATE, Kind.WHEEL, Kind.AXLE, Kind.BRACKET, Kind.BRACE)
-    private fun learned(): Set<Kind> = setOf(Kind.BEAM) + Kit.ALL.filter { kitDone(it) }.flatMap { it.needs }
+    private val ORDER = listOf(Kind.BEAM, Kind.PLATE, Kind.WHEEL, Kind.AXLE, Kind.BRACKET, Kind.BRACE, Kind.PULLEY, Kind.STRING, Kind.SPRING)
+    // 0.9.2: the Garden well brings the string and the pulley (and the spring with them); the iron block is never a tool
+    private fun learned(): Set<Kind> = (setOf(Kind.BEAM) + Kit.ALL.filter { kitDone(it) }.flatMap { it.needs } +
+        (if (kitDone(Kit.WELL)) setOf(Kind.SPRING) else emptySet())) - Kind.WEIGHT
     private fun groupsLearned() = kitDone(Kit.BENCH)
     private fun unlocked(m: Mission) = intent.getStringExtra("mission") == m.id ||
         ((m.number == 1 || won(Mission.ALL[m.number - 2])) && (Kit.forMission(m)?.let { kitOpen(it) } ?: true))
@@ -390,15 +392,17 @@ class GameActivity : Activity() {
     private fun labelOf(k: Kind?) = when (k) {
         Kind.BEAM3 -> T("Short beam", "Viga corta"); Kind.BEAM5, Kind.BEAM -> T("Beam", "Viga"); Kind.BEAM9 -> T("Long beam", "Viga larga")
         Kind.PLATE -> T("Plate", "Placa"); Kind.WHEEL -> T("Wheel", "Rueda"); Kind.BRACKET -> T("Bracket", "Escuadra")
-        Kind.BRACE -> T("Brace", "Tirante"); Kind.AXLE -> T("Axle", "Eje"); null -> T("Bolt", "Perno"); else -> k?.label ?: ""
+        Kind.BRACE -> T("Brace", "Tirante"); Kind.AXLE -> T("Axle", "Eje"); null -> T("Bolt", "Perno")
+        Kind.PULLEY -> T("Pulley", "Polea"); Kind.STRING -> T("String", "Cuerda"); Kind.SPRING -> T("Spring", "Resorte"); Kind.WEIGHT -> T("Iron block", "Bloque de hierro")
+        else -> k?.label ?: ""
     }
-    private fun testLabel(t: TestKind) = when (t) { TestKind.PUSH -> T("Push test", "Prueba de empujón"); TestKind.LIFT -> T("Raise test", "Prueba de levantar"); TestKind.RAMP -> T("Ramp test", "Prueba de rampa"); else -> T("Shake test", "Prueba de sacudida") }
+    private fun testLabel(t: TestKind) = when (t) { TestKind.PUSH -> T("Push test", "Prueba de empujón"); TestKind.LIFT -> T("Raise test", "Prueba de levantar"); TestKind.RAMP -> T("Ramp test", "Prueba de rampa"); TestKind.HOIST -> T("Winch test", "Prueba del torno"); else -> T("Shake test", "Prueba de sacudida") }
 
     private fun pickTool(k: Kind?) {
         val s = stage ?: return
         s.tool = k; s.mode = Stage.MODE_PIECE
         if (k != null && k.flatOnly && s.axis == Axis.Y) s.axis = Axis.X
-        if ((k == Kind.WHEEL || k == Kind.AXLE) && s.axis == Axis.Y) s.axis = Axis.Z
+        if ((k == Kind.WHEEL || k == Kind.PULLEY || k == Kind.AXLE) && s.axis == Axis.Y) s.axis = Axis.Z
         if (k == Kind.BRACKET && s.axis == Axis.Y) s.axis = Axis.X
         styleTools()
         sfx.play(Sfx.TICK, 1.3f, 0.35f)
@@ -410,6 +414,9 @@ class GameActivity : Activity() {
         else if (k == Kind.PLATE && kit == null) hintText(T("Touch a hole: the plate covers it (the brass mark). Slide to move the plate around that hole; slide the other way to turn it.", "Toca un agujero: la placa lo cubre (la marca dorada). Desliza para mover la placa alrededor de ese agujero; desliza hacia el otro lado para girarla."))
         else if (k == Kind.WHEEL && kit == null) hintText(T("Tap a hole: the wheel's hub goes there. On the side of a beam it lies flat against it, ready to bolt.", "Toca un agujero: el centro de la rueda va ahí. En el costado de una viga queda pegada a ella, lista para atornillar."))
         else if (k == Kind.AXLE && kit == null) hintText(T("An axle lies flat: touch a hole and slide the way it should run. Put a wheel down first, then the axle against its middle. Bolt each wheel on (a collar fixes it), then bolt the frame to the axle: it turns in the holes.", "El eje va acostado: toca un agujero y desliza hacia donde debe ir. Pon primero una rueda y luego el eje contra su centro. Atornilla cada rueda (un collarín la fija) y luego el marco al eje: gira en los agujeros."))
+        else if (k == Kind.PULLEY && kit == null) hintText(T("Tap a hole: the pulley's hub goes there. Bolt it once through the hub so it can turn.", "Toca un agujero: el centro de la polea va ahí. Atorníllala una vez por el centro para que gire."))
+        else if (k == Kind.STRING) hintText(T("Touch the hole to tie it to and slide to the other hole. Slide across a pulley on the way and the string runs over it.", "Toca el agujero donde se ata y desliza hasta el otro. Si pasas por una polea en el camino, la cuerda pasa sobre ella."))
+        else if (k == Kind.SPRING) hintText(T("Touch one hole and slide to another, 2 to 10 holes away. A spring pulls back when stretched and pushes back when squeezed.", "Toca un agujero y desliza a otro, de 2 a 10 agujeros. Un resorte jala al estirarse y empuja al apretarse."))
         else if (k == Kind.BRACE) hintText(T("Touch one corner of a frame and slide to the opposite corner. The brace bolts on at both ends.", "Toca una esquina de un marco y desliza hasta la esquina opuesta. El tirante se atornilla en ambos extremos."))
         else hint(H_NONE)
     }
@@ -465,6 +472,7 @@ class GameActivity : Activity() {
                 H_NO_ROOM -> T("No room there for this piece", "No cabe esta pieza ahí")
                 H_NO_BOLT -> T("Nothing to bolt to there: tap where two pieces touch", "Nada que atornillar ahí: toca donde se tocan dos piezas")
                 H_SLIDE -> T("Slide from this hole to where it should end", "Desliza de este agujero hasta donde debe terminar")
+                H_CORD -> T("Slide from one hole to another: a string from 1 to 30 holes, a spring from 2 to 10", "Desliza de un agujero a otro: una cuerda de 1 a 30 agujeros, un resorte de 2 a 10")
                 H_BRACE -> T("A brace runs on a slant, corner to corner, on the same face of a frame", "Un tirante va en diagonal, de esquina a esquina, en la misma cara de un marco")
                 else -> null
             }
@@ -535,7 +543,7 @@ class GameActivity : Activity() {
     }
     fun onTestStarted() = runOnUiThread {
         guide(G_TEST); testBtn.alpha = 0.4f
-        hintText(when (kit?.test ?: mission.test) { TestKind.PUSH -> T("Push!", "¡Empujón!"); TestKind.RAMP -> T("Tilting the table…", "Inclinando la mesa…"); TestKind.LIFT -> T("Winching it open…", "Abriendo con el torno…"); else -> T("Shaking the table…", "Sacudiendo la mesa…") })
+        hintText(when (kit?.test ?: mission.test) { TestKind.PUSH -> T("Push!", "¡Empujón!"); TestKind.RAMP -> T("Tilting the table…", "Inclinando la mesa…"); TestKind.LIFT -> T("Winching it open…", "Abriendo con el torno…"); TestKind.HOIST -> T("Winding the string in…", "Enrollando la cuerda…"); else -> T("Shaking the table…", "Sacudiendo la mesa…") })
     }
 
     fun onTestOver(v: Verdict, passed: Boolean) = runOnUiThread {
@@ -549,8 +557,9 @@ class GameActivity : Activity() {
             if (first) fillTools()
             val next = Mission.ALL.getOrNull(m.number)
             card.addView(text("★", 54f, BRASS))
-            card.addView(text(when (m) { Mission.BRIDGE -> T("It held!", "¡Aguantó!"); Mission.CART -> T("It rolled!", "¡Rodó!"); Mission.DRAWBRIDGE -> T("It opened and closed!", "¡Abrió y cerró!"); Mission.RAMP -> T("It rolled down!", "¡Bajó rodando!"); else -> T("It stood!", "¡Se mantuvo!") }, 22f, Color.WHITE))
+            card.addView(text(when (m) { Mission.BRIDGE -> T("It held!", "¡Aguantó!"); Mission.CART -> T("It rolled!", "¡Rodó!"); Mission.DRAWBRIDGE -> T("It opened and closed!", "¡Abrió y cerró!"); Mission.RAMP -> T("It rolled down!", "¡Bajó rodando!"); Mission.CRANE -> T("It lifted!", "¡Lo levantó!"); else -> T("It stood!", "¡Se mantuvo!") }, 22f, Color.WHITE))
             v.opened?.let { card.addView(text(T("Opened %.0f°", "Se abrió %.0f°").format(it), 13f, BRASS)) }
+            v.raised?.let { card.addView(text(T("Lifted %.1f cm", "Subió %.1f cm").format(it * 1.6f), 13f, BRASS)) }
             val more = when {
                 !first -> ""
                 next != null -> T(" Mission ${next.number} is open: ${next.title}.", " Se abrió la misión ${next.number}: ${next.titleEs}.")
@@ -571,7 +580,10 @@ class GameActivity : Activity() {
             val dropped = v.loadHeld == false
             val short = v.behind.isNotEmpty() && v.fell.isEmpty()
             val shut = (v.opened ?: 999f) < com.metavitae.arbuild.engine.Sim.OPEN_DEG
+            val low = (v.raised ?: 99f) < com.metavitae.arbuild.engine.Sim.HOIST_RISE
             card.addView(text(when {
+                low && v.fell.isEmpty() -> T("The block didn't rise enough", "El bloque no subió lo suficiente")
+                m.test == TestKind.HOIST && v.fell.isNotEmpty() -> T("The crane gave way", "La grúa cedió")
                 shut -> T("It didn't open", "No se abrió")
                 m.test == TestKind.LIFT -> T("It didn't land level", "No bajó nivelado")
                 dropped -> T("The block fell off", "El bloque se cayó")
@@ -580,6 +592,7 @@ class GameActivity : Activity() {
                 else -> T("It fell", "Se cayó")
             }, 22f, Color.WHITE))
             val why = when {
+                low && v.fell.isEmpty() -> T("It rose %.1f of 5 holes. Is the pulley high enough, and the string tied to something that holds? ", "Subió %.1f de 5 agujeros. ¿La polea está bastante alta y la cuerda atada a algo firme? ").format(v.raised)
                 shut -> T("It opened %.0f° of 60°. ", "Se abrió %.0f° de 60°. ").format(v.opened)
                 v.fell.isEmpty() || m.test != TestKind.SHAKE -> ""
                 v.fell.size == 1 -> T("1 piece moved or tipped. ", "1 pieza se movió o volcó. ")
@@ -780,10 +793,13 @@ class GameActivity : Activity() {
 
     // ---------------------------------------------------------------- the model card, the manual, the score (0.6.2)
     private class IsoCell(val x: Int, val y: Int, val z: Int, val kind: Kind, val lit: Boolean)
-    private class IsoScene(val cells: List<IsoCell>, val bolts: List<FloatArray>, val n: Int, val tray: Boolean, val grey: Boolean)
+    /** 0.9.2: a string or spring on a manual page: its tie points (cell centres; over a pulley it rides the rim) */
+    private class IsoCord(val pts: List<FloatArray>, val spring: Boolean, val lit: Boolean)
+    private class IsoScene(val cells: List<IsoCell>, val bolts: List<FloatArray>, val n: Int, val tray: Boolean, val grey: Boolean, val cords: List<IsoCord> = emptyList())
     private fun sceneOf(b: Build, lit: Set<Int>, litBolts: List<Bolt>, grey: Boolean) = IsoScene(
         b.pieces.filter { it.id != Build.BASE_ID }.flatMap { p -> p.cells().map { IsoCell(it[0], it[1], it[2], p.kind, p.id in lit) } },
-        litBolts.map { floatArrayOf(it.px, it.py, it.pz) }, b.n, b.baseKind == Kind.TRAY, grey)
+        litBolts.map { floatArrayOf(it.px, it.py, it.pz) }, b.n, b.baseKind == Kind.TRAY, grey,
+        b.cords().map { c -> IsoCord(c.points().mapIndexed { i, q -> floatArrayOf(q[0] + 0.5f, q[1] + 0.5f + (if (c.via != null && i == 1) 1.4f else 0f), q[2] + 0.5f) }, c.kind == Kind.SPRING, c.id in lit) })
     /** the blueprint's title block: "No. 8 · PARK BENCH" over "SHEET 3 OF 17" */
     private fun sheetStamp(k: Kit, pg: Int) = T("No. ${kitNumber(k)} · ${k.title.uppercase()}", "No. ${kitNumber(k)} · ${k.titleEs.uppercase()}") to
         (if (pg == 0) T("GENERAL VIEW · ${kitPieces(k)} PIECES", "VISTA GENERAL · ${kitPieces(k)} PIEZAS") else T("SHEET $pg OF ${k.steps.size}", "HOJA $pg DE ${k.steps.size}"))
@@ -980,7 +996,7 @@ class GameActivity : Activity() {
         diary("kit ${k.id} scored: $pct% alike · " + (if (held) "held" else "did not hold") + " · $stars stars · $points points" + (if (noMan) " · no manual" else ""))
         card.removeAllViews()
         card.addView(text("★".repeat(stars) + "☆".repeat(3 - stars), 40f, BRASS))
-        card.addView(text(if (held) (if (k.test == TestKind.SHAKE) T("It held!", "¡Aguantó!") else T("It rolled!", "¡Rodó!")) else (if (k.test == TestKind.SHAKE) T("It fell", "Se cayó") else T("It didn't make it", "No lo logró")), 22f, Color.WHITE))
+        card.addView(text(if (held) (if (k.test == TestKind.SHAKE) T("It held!", "¡Aguantó!") else if (k.test == TestKind.HOIST) T("It lifted!", "¡Lo levantó!") else T("It rolled!", "¡Rodó!")) else (if (k.test == TestKind.SHAKE) T("It fell", "Se cayó") else T("It didn't make it", "No lo logró")), 22f, Color.WHITE))
         card.addView(text(T("Looks $pct% like the model", "Se parece $pct% al modelo"), 15f, Color.argb(230, 255, 255, 255)).apply { setPadding(0, dp(6), 0, 0) })
         if (noMan) card.addView(text(T("Badge: No manual", "Insignia: Sin manual"), 14f, Color.WHITE).apply { setPadding(dp(14), dp(6), dp(14), dp(6)); background = round(Color.argb(110, 232, 182, 90), BRASS, 30) },
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
@@ -1390,6 +1406,24 @@ class GameActivity : Activity() {
                 if (k(cl.x + 1, cl.y, cl.z) !in occ) quad(listOf(f(x + 1, y, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x + 1, y, z + 1)), shade(col, 0.84f), line, w)
                 if (k(cl.x, cl.y, cl.z + 1) !in occ) quad(listOf(f(x, y, z + 1), f(x + 1, y, z + 1), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), shade(col, 0.7f), line, w)
             }
+            // 0.9.2: strings and springs, drawn over the parts they are tied into
+            for (cd in sc.cords) {
+                val old = sc.grey && !cd.lit
+                ps.color = if (old) Color.argb(120, 255, 255, 255) else if (cd.lit && sc.grey) Color.WHITE else Color.argb(235, 240, 225, 190)
+                ps.strokeWidth = if (cd.lit && sc.grey) lw * 1.8f else lw * 1.2f
+                for (i in 1 until cd.pts.size) {
+                    val p0 = cd.pts[i - 1]; val p1 = cd.pts[i]
+                    if (!cd.spring) { c.drawLine(sx(p0), sy(p0), sx(p1), sy(p1), ps); continue }
+                    // a spring: a zigzag along its line
+                    val ax0 = sx(p0); val ay0 = sy(p0); val ax1 = sx(p1); val ay1 = sy(p1)
+                    val dx = ax1 - ax0; val dy = ay1 - ay0; val ln = kotlin.math.hypot(dx, dy).coerceAtLeast(1f); val nx = -dy / ln; val ny = dx / ln
+                    val zig = (ln / (s * 0.35f)).toInt().coerceIn(4, 40); var lx = ax0; var ly = ay0
+                    for (j in 1..zig) { val f = j / zig.toFloat(); val side = if (j == zig) 0f else if (j % 2 == 0) 1f else -1f
+                        val qx = ax0 + dx * f + nx * side * s * 0.25f; val qy = ay0 + dy * f + ny * side * s * 0.25f; c.drawLine(lx, ly, qx, qy, ps); lx = qx; ly = qy }
+                }
+                pf.style = Paint.Style.FILL; pf.color = ps.color
+                for (q in listOf(cd.pts.first(), cd.pts.last())) c.drawCircle(sx(q), sy(q), lw * 1.6f, pf)
+            }
             // a dimension line beside the new beam: |<---- 5 ---->|
             val lit = sc.cells.filter { it.lit }
             if (sc.grey && lit.size >= 2 && lit.all { it.kind.isBeam }) {
@@ -1474,6 +1508,18 @@ class GameActivity : Activity() {
                     c.drawLine(w * 0.25f, h * 0.82f, w * 0.75f, h * 0.18f, pf); pf.style = Paint.Style.FILL
                     hole(w * 0.25f, h * 0.82f); hole(w * 0.75f, h * 0.18f)
                 }
+                kind == Kind.PULLEY -> { col(232, 182, 90); c.drawCircle(w / 2, h / 2, h * 0.44f, pf); col(120, 90, 40); c.drawCircle(w / 2, h / 2, h * 0.34f, pf); col(232, 182, 90); c.drawCircle(w / 2, h / 2, h * 0.28f, pf); col(60, 62, 68); c.drawCircle(w / 2, h / 2, h * 0.08f, pf) }
+                kind == Kind.STRING -> {
+                    pf.color = Color.rgb(219, 204, 168); pf.style = Paint.Style.STROKE; pf.strokeWidth = h * 0.07f; pf.strokeCap = Paint.Cap.ROUND
+                    val path = Path(); path.moveTo(w * 0.15f, h * 0.8f); path.cubicTo(w * 0.35f, h * 0.1f, w * 0.65f, h * 0.9f, w * 0.85f, h * 0.2f); c.drawPath(path, pf); pf.style = Paint.Style.FILL
+                }
+                kind == Kind.SPRING -> {
+                    pf.color = Color.rgb(209, 214, 224); pf.style = Paint.Style.STROKE; pf.strokeWidth = h * 0.06f; pf.strokeCap = Paint.Cap.ROUND
+                    var lx = w * 0.12f; var ly = h / 2
+                    for (j in 1..10) { val qx = w * 0.12f + w * 0.76f * j / 10f; val qy = if (j == 10) h / 2 else h / 2 + (if (j % 2 == 0) 1 else -1) * h * 0.25f; c.drawLine(lx, ly, qx, qy, pf); lx = qx; ly = qy }
+                    pf.style = Paint.Style.FILL
+                }
+                kind == Kind.WEIGHT -> { col(51, 51, 56); c.drawRoundRect(RectF(w / 2 - h * 0.38f, h * 0.14f, w / 2 + h * 0.38f, h * 0.9f), h * 0.06f, h * 0.06f, pf) }
                 kind == Kind.AXLE -> {
                     col(209, 214, 224); c.drawRect(w * 0.1f, h / 2 - u * 0.6f, w * 0.9f, h / 2 + u * 0.6f, pf)
                     col(178, 184, 194); c.drawRect(w * 0.1f, h / 2 - u * 1.6f, w * 0.17f, h / 2 + u * 1.6f, pf); c.drawRect(w * 0.83f, h / 2 - u * 1.6f, w * 0.9f, h / 2 + u * 1.6f, pf)
