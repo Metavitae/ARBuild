@@ -57,7 +57,7 @@ class GameActivity : Activity() {
         const val KH_SHAPE = 4; const val KH_ON_BASE = 5; const val KH_NO_ROOM_KIT = 6; const val KH_MOVE_FIRST = 7; const val KH_TAKE = 8
         const val ICON_PIECE = 0; const val ICON_BOLT = 1; const val ICON_GROUP = 2
         const val WHERE_TRAY = 0; const val WHERE_MODEL = 1; const val WHERE_TO_MODEL = 2
-        val STEEL = Color.rgb(150, 190, 230); val BRASS = Color.rgb(232, 182, 90); val INK = Color.argb(215, 12, 15, 22)
+        val BP_PAPER = Color.rgb(20, 56, 110); val STEEL = Color.rgb(150, 190, 230); val BRASS = Color.rgb(232, 182, 90); val INK = Color.argb(215, 12, 15, 22)
     }
 
     private lateinit var root: FrameLayout
@@ -749,7 +749,7 @@ class GameActivity : Activity() {
         card.addView(text(T("#${kitNumber(k)} · ${k.title}", "#${kitNumber(k)} · ${k.titleEs}"), 22f, Color.WHITE))
         card.addView(text(k.forMission?.let { id -> val m = Mission.byId(id); T("Before challenge ${m.number}: ${m.title}", "Antes del reto ${m.number}: ${m.titleEs}") }
             ?: T("${kitPieces(k)} pieces in the bag", "${kitPieces(k)} piezas en la bolsa"), 12f, BRASS))
-        card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(190)).apply { topMargin = dp(8) })
+        card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false); stamp = sheetStamp(k, 0) }, LinearLayout.LayoutParams(-1, dp(190)).apply { topMargin = dp(8) })
         card.addView(partsList(k))
         val newParts = k.needs - learned()
         if (newParts.isNotEmpty()) card.addView(text(T("New: ", "Nuevo: ") + newParts.joinToString { labelOf(it) } + (if (k.usesTray && !groupsLearned()) T(", the side tray", ", la bandeja") else ""), 13f, BRASS).apply { setPadding(0, dp(8), 0, 0) })
@@ -784,6 +784,9 @@ class GameActivity : Activity() {
     private fun sceneOf(b: Build, lit: Set<Int>, litBolts: List<Bolt>, grey: Boolean) = IsoScene(
         b.pieces.filter { it.id != Build.BASE_ID }.flatMap { p -> p.cells().map { IsoCell(it[0], it[1], it[2], p.kind, p.id in lit) } },
         litBolts.map { floatArrayOf(it.px, it.py, it.pz) }, b.n, b.baseKind == Kind.TRAY, grey)
+    /** the blueprint's title block: "No. 8 · PARK BENCH" over "SHEET 3 OF 17" */
+    private fun sheetStamp(k: Kit, pg: Int) = T("No. ${kitNumber(k)} · ${k.title.uppercase()}", "No. ${kitNumber(k)} · ${k.titleEs.uppercase()}") to
+        (if (pg == 0) T("GENERAL VIEW · ${kitPieces(k)} PIECES", "VISTA GENERAL · ${kitPieces(k)} PIEZAS") else T("SHEET $pg OF ${k.steps.size}", "HOJA $pg DE ${k.steps.size}"))
     private fun finished(k: Kit) = Build().also { k.apply(it, Build(Kind.TRAY), k.steps.size) }
     /** manual page for step [i]: what was there in pale grey, the new part in colour (the IKEA way) */
     private fun manualScene(k: Kit, i: Int): IsoScene {
@@ -816,7 +819,7 @@ class GameActivity : Activity() {
         card.removeAllViews()
         card.addView(text(T(k.title, k.titleEs), 22f, Color.WHITE))
         card.addView(text(T(k.inspired, k.inspiredEs), 12f, Color.argb(160, 255, 255, 255)))
-        card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(8) })
+        card.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false); stamp = sheetStamp(k, 0) }, LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(8) })
         card.addView(partsList(k))
         card.addView(text(T("Build it your way, anywhere on the base. The test scores how alike it is and whether it holds. The manual is there if you need it.", "Ármalo a tu manera, en cualquier parte de la base. La prueba puntúa cuánto se parece y si aguanta. El manual está si lo necesitas."), 12f, Color.argb(190, 255, 255, 255)).apply { setPadding(0, dp(10), 0, dp(12)) })
         card.addView(button(T("Build it", "Armarlo")) { card.visibility = View.GONE })
@@ -836,39 +839,39 @@ class GameActivity : Activity() {
         bookPage = pg; closeManual(); card.visibility = View.GONE
         val bk = book ?: FrameLayout(this).also { b -> book = b; b.isClickable = true; root.addView(b, FrameLayout.LayoutParams(-1, -1)) }
         bk.removeAllViews(); bk.visibility = View.VISIBLE
-        bk.background = android.graphics.drawable.ColorDrawable(Color.rgb(14, 17, 24))
+        bk.background = android.graphics.drawable.ColorDrawable(Color.rgb(13, 38, 78))
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(36), dp(18), dp(20)) }
         // top: title and close
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(text(T("Manual · ${k.title}", "Manual · ${k.titleEs}"), 16f, BRASS).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(draft(text(T("MANUAL · ${k.title.uppercase()}", "MANUAL · ${k.titleEs.uppercase()}"), 17f, Color.WHITE)).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(chip(T("✕ Close", "✕ Cerrar")) { closeBook() })
         col.addView(top)
         val here = stage?.kitGuided == true && (stage?.kitStep ?: -1) + 1 == pg
         if (pg == 0) {
-            col.addView(text(T("Parts", "Piezas"), 26f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(14), 0, dp(6)) })
+            col.addView(draft(text(T("PARTS", "PIEZAS"), 28f, Color.WHITE)).apply { setPadding(0, dp(14), 0, dp(6)) })
             col.addView(partsList(k), LinearLayout.LayoutParams(-1, -2))
-            col.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
-            col.addView(text(T("What you'll build. Turn the page for step 1.", "Lo que vas a armar. Da vuelta a la página para el paso 1."), 14f, Color.argb(200, 255, 255, 255)).apply { setPadding(0, dp(8), 0, 0) })
+            col.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false); stamp = sheetStamp(k, 0) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
+            col.addView(draft(text(T("What you'll build. Turn the page for step 1.", "Lo que vas a armar. Da vuelta a la página para el paso 1."), 15f, Color.argb(220, 255, 255, 255))).apply { setPadding(0, dp(8), 0, 0) })
         } else {
             val st = k.steps[pg - 1]
             val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
-            head.addView(text("$pg", 44f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+            head.addView(draft(text("$pg", 46f, Color.WHITE)))
             // the parts box, like a Lego callout
-            val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)); background = round(Color.argb(60, 150, 190, 230), Color.argb(140, 150, 190, 230), 12) }
-            box.addView(text(if (st.piece != null || st.attach != null) "1×" else "${st.bolts.size}×", 20f, BRASS).apply { setPadding(0, 0, dp(8), 0) })
+            val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)); background = round(Color.argb(50, 255, 255, 255), Color.argb(200, 255, 255, 255), 4) }
+            box.addView(draft(text(if (st.piece != null || st.attach != null) "1×" else "${st.bolts.size}×", 22f, Color.WHITE)).apply { setPadding(0, 0, dp(8), 0) })
             box.addView(PartIcon().apply { show(if (st.attach != null) ICON_GROUP else if (st.piece == null) ICON_BOLT else ICON_PIECE, st.piece?.kind, st.piece?.takeIf { it.kind.isBeam }?.cellCount ?: 0) }, LinearLayout.LayoutParams(dp(96), dp(40)))
             head.addView(box, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) })
             head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
             head.addView(WhereIcon().apply { show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL) }, LinearLayout.LayoutParams(dp(76), dp(42)))
             col.addView(head)
             if (here) col.addView(text(T("● You are here", "● Estás aquí"), 13f, Color.rgb(120, 220, 140)).apply { gravity = Gravity.START; setPadding(0, dp(6), 0, 0) })
-            col.addView(IsoPicture().apply { scene = manualScene(k, pg - 1) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
-            col.addView(text(stepWords(st), 16f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
+            col.addView(IsoPicture().apply { scene = manualScene(k, pg - 1); stamp = sheetStamp(k, pg) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+            col.addView(draft(text(stepWords(st), 17f, Color.WHITE)).apply { setPadding(0, dp(8), 0, 0) })
         }
         // bottom: turn pages
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, 0) }
         nav.addView(chip(T("‹ Back", "‹ Atrás")) { turnBook(k, -1) }.apply { alpha = if (pg > 0) 1f else 0.35f; textSize = 16f; setPadding(dp(18), dp(12), dp(18), dp(12)) })
-        nav.addView(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 15f, Color.argb(200, 255, 255, 255)), LinearLayout.LayoutParams(0, -2, 1f))
+        nav.addView(draft(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 16f, Color.argb(210, 255, 255, 255))), LinearLayout.LayoutParams(0, -2, 1f))
         nav.addView(chip(if (pg < n) T("Next ›", "Siguiente ›") else T("Build ›", "Armar ›"), main = true) { if (pg < n) turnBook(k, 1) else closeBook() }.apply { textSize = 16f; setPadding(dp(18), dp(12), dp(18), dp(12)) })
         col.addView(nav)
         bk.addView(col, FrameLayout.LayoutParams(-1, -1))
@@ -891,7 +894,7 @@ class GameActivity : Activity() {
         val p = st.piece
         return when {
             st.attach != null -> T("Take the group from the side tray (tap the card at the top) and set it on the model where the drawing shows. Then bolt it on.", "Toma el grupo de la bandeja (toca la tarjeta de arriba) y ponlo en el modelo donde muestra el dibujo. Luego atorníllalo.")
-            p == null -> T("${st.bolts.size} bolt${if (st.bolts.size > 1) "s" else ""}: tap each brass dot of the drawing on your model, where the pieces meet.", "${st.bolts.size} perno(s): toca en tu modelo cada punto de latón del dibujo, donde se juntan las piezas.")
+            p == null -> T("${st.bolts.size} bolt${if (st.bolts.size > 1) "s" else ""}: tap each white circle of the drawing on your model, where the pieces meet.", "${st.bolts.size} perno(s): toca en tu modelo cada círculo blanco del dibujo, donde se juntan las piezas.")
             else -> {
                 val where = if (st.onTray) T(" on the side tray", " en la bandeja") else T(" on the model", " en el modelo")
                 val how = if (p.end != null && p.size[1] > 1) T(", standing up", ", de pie") else if (p.end != null) T(", lying flat", ", acostada") else ""
@@ -910,21 +913,21 @@ class GameActivity : Activity() {
         manualPage = pg
         card.visibility = View.GONE
         val pgv = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(18), dp(16), dp(18), dp(14)) }
-        pgv.addView(text(T("Manual · ${k.title}", "Manual · ${k.titleEs}"), 14f, BRASS))
+        pgv.addView(draft(text(T("MANUAL · ${k.title.uppercase()}", "MANUAL · ${k.titleEs.uppercase()}"), 15f, Color.WHITE)))
         if (pg == 0) {
-            pgv.addView(text(T("Parts", "Piezas"), 20f, Color.WHITE).apply { setPadding(0, dp(6), 0, dp(4)) })
+            pgv.addView(draft(text(T("PARTS", "PIEZAS"), 22f, Color.WHITE)).apply { setPadding(0, dp(6), 0, dp(4)) })
             pgv.addView(partsList(k), LinearLayout.LayoutParams(-1, -2))
-            pgv.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false) }, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(8) })
+            pgv.addView(IsoPicture().apply { scene = sceneOf(finished(k), emptySet(), emptyList(), false); stamp = sheetStamp(k, 0) }, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(8) })
         } else {
             val st = k.steps[pg - 1]
             val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            head.addView(text("$pg", 30f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
-            head.addView(text(if (st.piece != null || st.attach != null) "1×" else "${st.bolts.size}×", 18f, BRASS).apply { setPadding(dp(12), 0, dp(4), 0) })
+            head.addView(draft(text("$pg", 32f, Color.WHITE)))
+            head.addView(draft(text(if (st.piece != null || st.attach != null) "1×" else "${st.bolts.size}×", 20f, Color.WHITE)).apply { setPadding(dp(12), 0, dp(4), 0) })
             head.addView(PartIcon().apply { show(if (st.attach != null) ICON_GROUP else if (st.piece == null) ICON_BOLT else ICON_PIECE, st.piece?.kind, st.piece?.takeIf { it.kind == Kind.BEAM }?.cellCount ?: 0) }, LinearLayout.LayoutParams(dp(80), dp(36)))
             head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
             head.addView(WhereIcon().apply { show(if (st.attach != null) WHERE_TO_MODEL else if (st.onTray) WHERE_TRAY else WHERE_MODEL) }, LinearLayout.LayoutParams(dp(66), dp(36)))
             pgv.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-            pgv.addView(IsoPicture().apply { scene = manualScene(k, pg - 1) }, LinearLayout.LayoutParams(-1, dp(230)).apply { topMargin = dp(4) })
+            pgv.addView(IsoPicture().apply { scene = manualScene(k, pg - 1); stamp = sheetStamp(k, pg) }, LinearLayout.LayoutParams(-1, dp(230)).apply { topMargin = dp(4) })
         }
         pgv.addView(text(if (pg == 0) T("parts", "piezas") else "$pg / $n", 12f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(6), 0, 0) })
         // draw the page into a picture for the 3D view
@@ -933,7 +936,7 @@ class GameActivity : Activity() {
         pgv.layout(0, 0, wpx, pgv.measuredHeight)
         val bmp = android.graphics.Bitmap.createBitmap(wpx, pgv.measuredHeight, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = Canvas(bmp)
-        round(Color.argb(235, 16, 19, 27), BRASS, 22).apply { setBounds(0, 0, wpx, pgv.measuredHeight); draw(cv) }
+        round(Color.argb(240, 13, 38, 78), Color.WHITE, 10).apply { setBounds(0, 0, wpx, pgv.measuredHeight); draw(cv) }
         pgv.draw(cv)
         stage?.showPage(bmp)
         pageLabel.text = if (pg == 0) T("parts", "piezas") else "$pg / $n"
@@ -1078,7 +1081,7 @@ class GameActivity : Activity() {
             KH_TAKE -> T("First take the piece: tap it on the card at the top.", "Primero toma la pieza: tócala en la tarjeta de arriba.")
             KH_GHOST -> if (st?.attach == null && st?.piece?.kind?.dragged == true) T("Slide along the green ghost, from one end to the other (or just tap it).", "Desliza sobre el fantasma verde, de una punta a la otra (o solo tócalo).")
                 else if (st?.attach != null) T("Tap the green ghost on the model: the group from the tray goes there.", "Toca el fantasma verde en el modelo: el grupo de la bandeja va ahí.") else T("Tap the green ghost: that's where it goes.", "Toca el fantasma verde: ahí va.")
-            KH_BOLT -> if (kitGuidedUi) T("Bolts: tap where the pieces meet, as the brass dots in the manual show.", "Pernos: toca donde se juntan las piezas, como muestran los puntos de latón del manual.") else T("Tap the glowing bolt to fasten it.", "Toca el perno que brilla para fijarlo.")
+            KH_BOLT -> if (kitGuidedUi) T("Bolts: tap where the pieces meet, as the white circles in the manual show.", "Pernos: toca donde se juntan las piezas, como muestran los círculos blancos del manual.") else T("Tap the glowing bolt to fasten it.", "Toca el perno que brilla para fijarlo.")
             KH_SHAPE -> k.steps[0].piece.let { p0 ->
                 if (p0?.kind == Kind.BEAM) { val n = p0.cellCount; val up = p0.size[1] > 1
                     T("Same as the green one: a beam $n holes long, " + (if (up) "standing up." else "lying down, the same way."), "Igual que la verde: una viga de $n agujeros, " + (if (up) "de pie." else "acostada, en la misma dirección.")) }
@@ -1302,15 +1305,43 @@ class GameActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- manual pictures: isometric line drawings (the IKEA idea, our own look)
+    // 0.9.1 (founder 12-07: "Could we make our manuals look like those old blueprints?"): every manual drawing is a blueprint:
+    // deep blue paper with a faint grid, the model in thin white lines, the step's new part bright, bolts as white
+    // crosshair circles, a dimension line on a new beam ("5 holes"), and a title block in the corner, hand-lettered.
+    private val draftFont: Typeface by lazy { runCatching { resources.getFont(R.font.architects_daughter) }.getOrDefault(Typeface.MONOSPACE) }
+    private fun draft(tv: TextView) = tv.apply { typeface = draftFont }
     private inner class IsoPicture : View(this@GameActivity) {
         var scene: IsoScene? = null; set(v) { field = v; invalidate() }
+        /** the title block: first line big (the model), second small (the sheet) */
+        var stamp: Pair<String, String>? = null; set(v) { field = v; invalidate() }
         private val pf = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val ps = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f; color = Color.argb(170, 25, 28, 34) }
-        private fun rgb(k: Kind) = when (k) {
-            Kind.PLATE -> intArrayOf(51, 102, 178); Kind.WHEEL -> intArrayOf(62, 64, 70); Kind.BRACKET -> intArrayOf(158, 168, 158)
-            Kind.BEAM9, Kind.BRACE -> intArrayOf(143, 150, 163); Kind.AXLE -> intArrayOf(209, 214, 224); else -> intArrayOf(178, 184, 194)
-        }
+        private val ps = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
+        private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = draftFont }
+        private fun shade(c: IntArray, f: Float) = Color.rgb((c[0] * f).toInt().coerceIn(0, 255), (c[1] * f).toInt().coerceIn(0, 255), (c[2] * f).toInt().coerceIn(0, 255))
         override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            // the paper
+            val r = 14f * d
+            pf.style = Paint.Style.FILL; pf.color = BP_PAPER; c.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, pf)
+            ps.color = Color.argb(26, 255, 255, 255); ps.strokeWidth = 1f
+            val g = 12f * d; var gx = g; var i = 1
+            while (gx < width) { ps.alpha = if (i % 5 == 0) 52 else 22; c.drawLine(gx, 4 * d, gx, height - 4 * d, ps); gx += g; i++ }
+            var gy = g; i = 1
+            while (gy < height) { ps.alpha = if (i % 5 == 0) 52 else 22; c.drawLine(4 * d, gy, width - 4 * d, gy, ps); gy += g; i++ }
+            ps.color = Color.argb(150, 255, 255, 255); ps.strokeWidth = 1.2f * d
+            c.drawRoundRect(RectF(5 * d, 5 * d, width - 5 * d, height - 5 * d), r * 0.6f, r * 0.6f, ps)
+            // the title block, bottom right
+            val stampH = stamp?.let { (a, b) ->
+                tp.textSize = 13f * d; val w1 = tp.measureText(a); tp.textSize = 10f * d; val w2 = tp.measureText(b)
+                val bw = maxOf(w1, w2) + 16 * d; val bh = 36 * d
+                val bx = width - 9 * d - bw; val by = height - 9 * d - bh
+                pf.color = BP_PAPER; c.drawRect(bx, by, bx + bw, by + bh, pf)
+                ps.color = Color.argb(200, 255, 255, 255); ps.strokeWidth = 1.2f * d; c.drawRect(bx, by, bx + bw, by + bh, ps)
+                c.drawLine(bx, by + bh * 0.58f, bx + bw, by + bh * 0.58f, ps)
+                tp.textSize = 13f * d; tp.color = Color.WHITE; c.drawText(a, bx + 8 * d, by + bh * 0.58f - 5 * d, tp)
+                tp.textSize = 10f * d; tp.color = Color.argb(200, 255, 255, 255); c.drawText(b, bx + 8 * d, by + bh - 4 * d, tp)
+                bh
+            } ?: 0f
             val sc = scene ?: return
             val n = sc.n.toFloat()
             fun px(x: Float, z: Float) = (x - z) * 0.866f
@@ -1319,34 +1350,85 @@ class GameActivity : Activity() {
             fun grow(x: Float, y: Float, z: Float) { val a = px(x, z); val b = py(x, y, z); x0 = minOf(x0, a); x1 = maxOf(x1, a); y0 = minOf(y0, b); y1 = maxOf(y1, b) }
             for (p in listOf(0f to 0f, n to 0f, 0f to n, n to n)) { grow(p.first, 0f, p.second); grow(p.first, 1f, p.second) }
             for (cl in sc.cells) for (dx in 0..1) for (dz in 0..1) grow(cl.x + dx.toFloat(), cl.y + 1f, cl.z + dz.toFloat())
-            val s = minOf(width / (x1 - x0), height / (y1 - y0)) * 0.94f
-            val ox = (width - (x1 - x0) * s) / 2f - x0 * s; val oy = (height - (y1 - y0) * s) / 2f - y0 * s
-            fun quad(pts: List<FloatArray>, r: Int, g: Int, b: Int, shade: Float) {
+            val padX = 16 * d; val padTop = 14 * d; val padBot = 12 * d + stampH * 0.5f
+            val s = minOf((width - 2 * padX) / (x1 - x0), (height - padTop - padBot) / (y1 - y0))
+            val ox = (width - (x1 - x0) * s) / 2f - x0 * s; val oy = padTop + (height - padTop - padBot - (y1 - y0) * s) / 2f - y0 * s
+            fun sx(q: FloatArray) = ox + px(q[0], q[2]) * s
+            fun sy(q: FloatArray) = oy + py(q[0], q[1], q[2]) * s
+            fun quad(pts: List<FloatArray>, fill: Int, line: Int, lw: Float) {
                 val path = Path()
-                for ((i, q) in pts.withIndex()) { val X = ox + px(q[0], q[2]) * s; val Y = oy + py(q[0], q[1], q[2]) * s; if (i == 0) path.moveTo(X, Y) else path.lineTo(X, Y) }
+                for ((j, q) in pts.withIndex()) { if (j == 0) path.moveTo(sx(q), sy(q)) else path.lineTo(sx(q), sy(q)) }
                 path.close()
-                pf.style = Paint.Style.FILL; pf.color = Color.rgb((r * shade).toInt().coerceIn(0, 255), (g * shade).toInt().coerceIn(0, 255), (b * shade).toInt().coerceIn(0, 255))
-                c.drawPath(path, pf); c.drawPath(path, ps)
+                pf.style = Paint.Style.FILL; pf.color = fill; c.drawPath(path, pf)
+                ps.color = line; ps.strokeWidth = lw; c.drawPath(path, ps)
             }
             fun f(x: Float, y: Float, z: Float) = floatArrayOf(x, y, z)
-            // the mat: the base (or the tray) as a slab
-            val mat = if (sc.grey) intArrayOf(222, 222, 216) else if (sc.tray) intArrayOf(120, 104, 82) else intArrayOf(76, 84, 98)
-            quad(listOf(f(0f, 1f, 0f), f(n, 1f, 0f), f(n, 1f, n), f(0f, 1f, n)), mat[0], mat[1], mat[2], 1f)
-            quad(listOf(f(n, 0f, 0f), f(n, 1f, 0f), f(n, 1f, n), f(n, 0f, n)), mat[0], mat[1], mat[2], 0.8f)
-            quad(listOf(f(0f, 0f, n), f(n, 0f, n), f(n, 1f, n), f(0f, 1f, n)), mat[0], mat[1], mat[2], 0.65f)
+            // the base (or the side tray): an outline slab, hatched on its sides
+            val mat = if (sc.tray) intArrayOf(30, 74, 128) else intArrayOf(24, 64, 122)
+            val matLine = Color.argb(110, 255, 255, 255)
+            quad(listOf(f(0f, 1f, 0f), f(n, 1f, 0f), f(n, 1f, n), f(0f, 1f, n)), shade(mat, 1f), matLine, 1.1f * d)
+            quad(listOf(f(n, 0f, 0f), f(n, 1f, 0f), f(n, 1f, n), f(n, 0f, n)), shade(mat, 0.82f), matLine, 1.1f * d)
+            quad(listOf(f(0f, 0f, n), f(n, 0f, n), f(n, 1f, n), f(0f, 1f, n)), shade(mat, 0.7f), matLine, 1.1f * d)
+            if (!sc.tray) { ps.color = Color.argb(40, 255, 255, 255); ps.strokeWidth = 1f
+                var t = 0f; while (t <= n) { c.drawLine(sx(f(t, 1f, 0f)), sy(f(t, 1f, 0f)), sx(f(t, 1f, n)), sy(f(t, 1f, n)), ps); c.drawLine(sx(f(0f, 1f, t)), sy(f(0f, 1f, t)), sx(f(n, 1f, t)), sy(f(n, 1f, t)), ps); t += 2f } }
             val occ = HashSet<Long>(); fun k(x: Int, y: Int, z: Int) = ((x + 64).toLong() shl 16) or ((y + 64).toLong() shl 8) or (z + 64).toLong()
             for (cl in sc.cells) occ.add(k(cl.x, cl.y, cl.z))
+            val lw = maxOf(1f, s * 0.07f)
             for (cl in sc.cells.sortedBy { it.x + it.y + it.z }) {
-                val col = if (sc.grey && !cl.lit) intArrayOf(236, 236, 232) else rgb(cl.kind)
+                val old = sc.grey && !cl.lit
+                val col = when { cl.lit && sc.grey -> intArrayOf(214, 232, 255); old -> intArrayOf(32, 82, 150); cl.kind == Kind.WHEEL -> intArrayOf(22, 50, 92); cl.kind == Kind.PLATE -> intArrayOf(44, 102, 178); else -> intArrayOf(38, 94, 168) }
+                val line = when { cl.lit && sc.grey -> Color.WHITE; old -> Color.argb(120, 255, 255, 255); else -> Color.argb(225, 255, 255, 255) }
+                val w = if (cl.lit && sc.grey) lw * 1.6f else lw
                 val x = cl.x.toFloat(); val y = cl.y.toFloat(); val z = cl.z.toFloat()
-                if (k(cl.x, cl.y + 1, cl.z) !in occ) quad(listOf(f(x, y + 1, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), col[0], col[1], col[2], 1f)
-                if (k(cl.x + 1, cl.y, cl.z) !in occ) quad(listOf(f(x + 1, y, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x + 1, y, z + 1)), col[0], col[1], col[2], 0.8f)
-                if (k(cl.x, cl.y, cl.z + 1) !in occ) quad(listOf(f(x, y, z + 1), f(x + 1, y, z + 1), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), col[0], col[1], col[2], 0.64f)
+                if (k(cl.x, cl.y + 1, cl.z) !in occ) {
+                    quad(listOf(f(x, y + 1, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), shade(col, 1f), line, w)
+                    if (cl.kind.isBeam || cl.kind == Kind.BRACE) { // the hole in the strip
+                        val q = f(x + 0.5f, y + 1, z + 0.5f); ps.color = line; ps.strokeWidth = w * 0.8f
+                        c.drawOval(RectF(sx(q) - s * 0.2f, sy(q) - s * 0.11f, sx(q) + s * 0.2f, sy(q) + s * 0.11f), ps)
+                    }
+                }
+                if (k(cl.x + 1, cl.y, cl.z) !in occ) quad(listOf(f(x + 1, y, z), f(x + 1, y + 1, z), f(x + 1, y + 1, z + 1), f(x + 1, y, z + 1)), shade(col, 0.84f), line, w)
+                if (k(cl.x, cl.y, cl.z + 1) !in occ) quad(listOf(f(x, y, z + 1), f(x + 1, y, z + 1), f(x + 1, y + 1, z + 1), f(x, y + 1, z + 1)), shade(col, 0.7f), line, w)
             }
-            // the bolts this step puts in
+            // a dimension line beside the new beam: |<---- 5 ---->|
+            val lit = sc.cells.filter { it.lit }
+            if (sc.grey && lit.size >= 2 && lit.all { it.kind.isBeam }) {
+                val xs = lit.map { it.x }; val ys = lit.map { it.y }; val zs = lit.map { it.z }
+                val ax = when { xs.distinct().size == lit.size -> 0; ys.distinct().size == lit.size -> 1; zs.distinct().size == lit.size -> 2; else -> -1 }
+                if (ax >= 0) {
+                    val lo = lit.minByOrNull { listOf(it.x, it.y, it.z)[ax] }!!; val hi = lit.maxByOrNull { listOf(it.x, it.y, it.z)[ax] }!!
+                    // run the line along the beam's front-bottom edge, pushed out toward the viewer
+                    fun edge(cl: IsoCell, end: Boolean): FloatArray {
+                        val e = if (end) 1f else 0f
+                        return when (ax) { 0 -> f(cl.x + e, cl.y.toFloat(), cl.z + 1f); 2 -> f(cl.x + 1f, cl.y.toFloat(), cl.z + e); else -> f(cl.x + 1f, cl.y + e, cl.z + 1f) }
+                    }
+                    val a = edge(lo, false); val b = edge(hi, true)
+                    var ax0 = sx(a); var ay0 = sy(a); var ax1 = sx(b); var ay1 = sy(b)
+                    val dx = ax1 - ax0; val dy = ay1 - ay0; val len = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+                    var nx = -dy / len; var ny = dx / len; if (ny < 0 || (ny == 0f && nx < 0)) { nx = -nx; ny = -ny }
+                    val off = 14 * d; ax0 += nx * off; ay0 += ny * off; ax1 += nx * off; ay1 += ny * off
+                    ps.color = Color.WHITE; ps.strokeWidth = 1.2f * d
+                    c.drawLine(ax0, ay0, ax1, ay1, ps)
+                    val tk = 6 * d
+                    c.drawLine(ax0 - nx * tk, ay0 - ny * tk, ax0 + nx * tk, ay0 + ny * tk, ps); c.drawLine(ax1 - nx * tk, ay1 - ny * tk, ax1 + nx * tk, ay1 + ny * tk, ps)
+                    val ux = dx / len; val uy = dy / len; val ah = 6 * d
+                    for ((ex, ey, sg) in listOf(Triple(ax0, ay0, 1f), Triple(ax1, ay1, -1f))) {
+                        c.drawLine(ex, ey, ex + (ux * sg + nx * 0.45f) * ah, ey + (uy * sg + ny * 0.45f) * ah, ps)
+                        c.drawLine(ex, ey, ex + (ux * sg - nx * 0.45f) * ah, ey + (uy * sg - ny * 0.45f) * ah, ps)
+                    }
+                    val label = "${lit.size}"
+                    tp.textSize = 15f * d; tp.color = Color.WHITE
+                    val tw = tp.measureText(label); val mx = (ax0 + ax1) / 2 + nx * 11 * d; val my = (ay0 + ay1) / 2 + ny * 11 * d
+                    pf.color = BP_PAPER; c.drawCircle(mx, my - 1 * d, 9 * d, pf)
+                    c.drawText(label, mx - tw / 2, my + 5 * d, tp)
+                }
+            }
+            // the bolts this step puts in: white crosshair circles
             for (b in sc.bolts) {
-                val X = ox + px(b[0], b[2]) * s; val Y = oy + py(b[0], b[1], b[2]) * s
-                pf.style = Paint.Style.FILL; pf.color = BRASS; c.drawCircle(X, Y, s * 0.32f, pf); c.drawCircle(X, Y, s * 0.32f, ps)
+                val X = ox + px(b[0], b[2]) * s; val Y = oy + py(b[0], b[1], b[2]) * s; val rr = maxOf(5 * d, s * 0.34f)
+                pf.style = Paint.Style.FILL; pf.color = BP_PAPER; c.drawCircle(X, Y, rr, pf)
+                ps.color = Color.WHITE; ps.strokeWidth = 1.6f * d; c.drawCircle(X, Y, rr, ps)
+                ps.strokeWidth = 1.1f * d; c.drawLine(X - rr * 1.5f, Y, X + rr * 1.5f, Y, ps); c.drawLine(X, Y - rr * 1.5f, X, Y + rr * 1.5f, ps)
             }
         }
     }
