@@ -23,6 +23,7 @@ import com.metavitae.arbuild.engine.Cart
 import com.metavitae.arbuild.engine.Group
 import com.metavitae.arbuild.engine.Hit
 import com.metavitae.arbuild.engine.Kit
+import com.metavitae.arbuild.engine.KitStep
 import com.metavitae.arbuild.engine.Likeness
 import com.metavitae.arbuild.engine.Kind
 import com.metavitae.arbuild.engine.Load
@@ -1033,7 +1034,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean, private val build: B
             }
         }
         val m = if (st.onTray) trayM else buildM
-        val spots = g.pieces.flatMap { p -> p.cells().ifEmpty { p.points() } }.map { floatArrayOf(it[0] + 0.5f, it[1] + 0.5f, it[2] + 0.5f) }
+        val spots = g.pieces.flatMap { p -> p.cells() }.map { floatArrayOf(it[0] + 0.5f, it[1] + 0.5f, it[2] + 0.5f) }
         val reach = 90f * a.density
         val near = spots.any { c -> screenOf(c, m)?.let { hypot(it[0] - x, it[1] - y) < reach } == true }
         if (!near) {
