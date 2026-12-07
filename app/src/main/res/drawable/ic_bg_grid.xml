@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- blueprint paper behind the Tinkerbolt icon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#1C4D94"/>
+    <path android:pathData="M18,0 V108 M36,0 V108 M54,0 V108 M72,0 V108 M90,0 V108 M0,18 H108 M0,36 H108 M0,54 H108 M0,72 H108 M0,90 H108" android:strokeColor="#22FFFFFF" android:strokeWidth="0.6"/>
+</vector>

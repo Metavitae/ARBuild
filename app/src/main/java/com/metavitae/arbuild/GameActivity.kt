@@ -175,7 +175,7 @@ class GameActivity : Activity() {
         prefs.getString("build_${mission.id}", null)?.let { build.load(it) }
         val st = runCatching { ArCoreApk.getInstance().checkAvailability(this) }.getOrDefault(ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE)
         arOn = st == ArCoreApk.Availability.SUPPORTED_INSTALLED && !intent.getBooleanExtra("noar", false)
-        diary("AR Build ${BuildConfig.VERSION_NAME} on ${OsBuild.MODEL}: " + (if (arOn) "Google AR" else "workbench view (Google AR: $st)") + " · ${build.pieces.size - 1} saved pieces")
+        diary("Tinkerbolt ${BuildConfig.VERSION_NAME} on ${OsBuild.MODEL}: " + (if (arOn) "Google AR" else "workbench view (Google AR: $st)") + " · ${build.pieces.size - 1} saved pieces")
         if (arOn && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         else start()
     }
@@ -1174,7 +1174,7 @@ class GameActivity : Activity() {
     }
     private fun showHelp() {
         card.removeAllViews()
-        card.addView(text(T("AR Build", "AR Build"), 22f, Color.WHITE).apply { letterSpacing = 0.08f })
+        card.addView(text(T("TINKERBOLT", "TINKERBOLT"), 22f, Color.WHITE).apply { letterSpacing = 0.08f })
         card.addView(text(T("(working name)", "(nombre provisional)"), 11f, Color.argb(150, 255, 255, 255)))
         val lines = mutableListOf<String>()
         if (arOn) lines += T("Point at a table and tap: the metal base lands there. Walk around it.", "Apunta a una mesa y toca: la base de metal aparece ahí. Camina a su alrededor.")

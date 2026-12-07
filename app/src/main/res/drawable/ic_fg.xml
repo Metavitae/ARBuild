@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- an A-frame of perforated steel with a brass bolt: original Kithe workshop icon -->
+<!-- 0.9.1 Tinkerbolt logo C "The plan" (founder picked 12-07): a bolt drawn like a blueprint, white lines, brass measurements -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFB4BCC8" android:pathData="M30,80 L50,30 L58,30 L38,80 Z" />
-    <path android:fillColor="#FF96A0AE" android:pathData="M78,80 L58,30 L50,30 L70,80 Z" />
-    <path android:fillColor="#FF3366B3" android:pathData="M34,64 L74,64 L74,71 L34,71 Z" />
-    <path android:fillColor="#FF1A1F29" android:pathData="M43,49 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
-    <path android:fillColor="#FF1A1F29" android:pathData="M65,49 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
-    <path android:fillColor="#FFE8B65A" android:pathData="M54,27 l5,2.9 l0,5.8 l-5,2.9 l-5,-2.9 l0,-5.8 Z" />
+    <group android:scaleX="0.46" android:scaleY="0.46" android:translateX="3.4" android:translateY="1.8">
+        <path android:pathData="M70,46 L130,46 L140,62 L130,78 L70,78 L60,62 Z" android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineJoin="round"/>
+        <path android:pathData="M100,46 V78 M84,46 V78 M116,46 V78" android:strokeColor="#FFFFFF" android:strokeWidth="2"/>
+        <path android:pathData="M82,78 H118 V162 H82 Z" android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineJoin="round"/>
+        <path android:pathData="M82,92 L118,100 M82,106 L118,114 M82,120 L118,128 M82,134 L118,142 M82,148 L118,156" android:strokeColor="#FFFFFF" android:strokeWidth="2.5"/>
+        <path android:pathData="M150,46 V162 M145,46 H155 M145,162 H155 M60,176 H140 M60,171 V181 M140,171 V181" android:strokeColor="#E8B65A" android:strokeWidth="2.5"/>
+    </group>
 </vector>

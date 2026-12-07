@@ -1,0 +1,200 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;background:#0b1830;overflow:hidden;touch-action:none}
+canvas{display:block}
+#fade{position:fixed;inset:0;background:#0b1830;opacity:0;pointer-events:none;transition:opacity .3s}
+</style></head>
+<body>
+<div id="fade"></div>
+<script src="three.min.js"></script>
+<script>
+// "Kithe presents Tinkerbolt" (founder picked "Blueprint comes alive", 2026-12-07):
+// a blue plan sheet unrolls, white lines draw a bolt, the lines become real steel beams and a bolt that clicks in,
+// then TINKERBOLT is stamped on the plan like a seal. Music: real clarinet, double bass, claves, timpani (CC0).
+const Q = new URLSearchParams(location.search);
+const ES = Q.get('es') === '1', MUTE = Q.get('mute') === '1', CALM = Q.get('calm') === '1';
+const K = window.Kithe || { note(){}, skip(){}, done(){ }, stats(){} };
+const BLUE = '#1c4d94', PAPER = '#1a4688', BRASS = '#e8b65a';
+
+// ---------------------------------------------------------------- music (seconds, instrument, midi, volume)
+const SCORE = [];
+const n = (t, i, m, v) => SCORE.push([t, i, m, v]);
+n(0.15, 'whoosh', 0, 0.55);
+// the pencil draws: bouncy clarinet over a walking bass
+[[1.0,76],[1.25,74],[1.5,72],[1.75,76],[2.0,79],[2.25,77],[2.5,76],[2.75,72],[3.0,74]].forEach(([t,m]) => n(t, 'clar', m, 0.62));
+[[1.0,36],[1.5,31],[2.0,36],[2.5,31],[3.0,29],[3.5,33],[4.0,31],[4.5,31]].forEach(([t,m]) => n(t, 'bass', m, 0.85));
+for (let t = 1.125; t < 3.0; t += 0.5) n(t, 'rim', 0, 0.22);
+// the parts lift off: a climb
+[[3.25,76],[3.5,77],[3.75,79],[4.0,81],[4.25,79],[4.5,83]].forEach(([t,m]) => n(t, 'clar', m, 0.6));
+n(3.55, 'claves', -5, 0.7); n(4.05, 'claves', -3, 0.7);           // beams land
+[4.52, 4.64, 4.76, 4.88].forEach((t, i) => n(t, 'claves', 4 + i, 0.55)); // the bolt ratchets in
+n(4.98, 'tri', 0, 0.45);
+// the stamp
+n(5.2, 'timp', 0, 0.95); n(5.2, 'crash', 0, 0.35); n(5.2, 'bass', 36, 1.0);
+n(5.2, 'clarl', 72, 0.55); n(5.2, 'clarl', 76, 0.45); n(5.2, 'clarl', 79, 0.45);
+n(5.95, 'clar', 84, 0.5); n(6.2, 'clarl', 84, 0.5); n(6.2, 'bass', 24, 0.8); n(6.2, 'tri', 0, 0.35);
+SCORE.sort((a, b) => a[0] - b[0]);
+
+// ---------------------------------------------------------------- the scene
+const W = innerWidth, H = innerHeight;
+const r = new THREE.WebGLRenderer({ antialias: true });
+r.setPixelRatio(Math.min(devicePixelRatio, 2)); r.setSize(W, H);
+r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
+r.setClearColor(0x0b1830);
+document.body.appendChild(r.domElement);
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x0b1830, 9, 16);
+const HFOV = 26 * Math.PI / 180;
+const cam = new THREE.PerspectiveCamera(2 * Math.atan(Math.tan(HFOV / 2) * H / W) * 180 / Math.PI, W / H, 0.1, 50);
+scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x0b1830, 0.6));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+sun.position.set(-2.5, 6, 3); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -3, right: 3, top: 3.5, bottom: -3.5, near: 1, far: 15 });
+scene.add(sun);
+
+// the plan sheet: a canvas we draw on every frame
+const SW = 4.2, SH = 5.6;
+const cv = document.createElement('canvas'); cv.width = 900; cv.height = 1200;
+const g = cv.getContext('2d');
+const tex = new THREE.CanvasTexture(cv); tex.anisotropy = 4;
+const sheetPivot = new THREE.Group(); sheetPivot.position.set(0, 0, -SH / 2); scene.add(sheetPivot);
+const sheet = new THREE.Mesh(new THREE.PlaneGeometry(SW, SH), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }));
+sheet.rotation.x = -Math.PI / 2; sheet.receiveShadow = true; sheetPivot.add(sheet);
+const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, SW + 0.04, 32), new THREE.MeshStandardMaterial({ color: 0x1a4688, roughness: 0.8 }));
+roll.rotation.z = Math.PI / 2; roll.castShadow = true; scene.add(roll);
+
+// logo coordinates (the 200-unit drawing of logo C) -> canvas pixels
+const LX = (x) => 450 + (x - 100) * 3.1, LY = (y) => 520 + (y - 104) * 3.1;
+const segs = []; // [t0, t1, x0,y0,x1,y1, width, colour]
+function seg(t0, dur, pts, w, c, close) {
+  const ps = close ? pts.concat([pts[0]]) : pts; const step = dur / (ps.length - 1);
+  for (let i = 0; i < ps.length - 1; i++) segs.push([t0 + i * step, t0 + (i + 1) * step, ps[i][0], ps[i][1], ps[i + 1][0], ps[i + 1][1], w, c]);
+}
+const WH = '#ffffff';
+seg(1.05, 0.7, [[70,46],[130,46],[140,62],[130,78],[70,78],[60,62]], 7, WH, true);  // the head
+seg(1.75, 0.1, [[84,46],[84,78]], 3, WH); seg(1.85, 0.1, [[100,46],[100,78]], 3, WH); seg(1.95, 0.1, [[116,46],[116,78]], 3, WH);
+seg(2.05, 0.45, [[82,78],[82,162],[118,162],[118,78]], 7, WH);                        // the shank
+for (let i = 0; i < 5; i++) seg(2.5 + i * 0.07, 0.07, [[82, 92 + 14 * i],[118, 100 + 14 * i]], 4, WH); // the thread
+seg(2.85, 0.2, [[150,46],[150,162]], 4, BRASS); seg(2.85, 0.05, [[145,46],[155,46]], 4, BRASS); seg(3.0, 0.05, [[145,162],[155,162]], 4, BRASS);
+seg(2.9, 0.2, [[60,176],[140,176]], 4, BRASS); seg(2.9, 0.05, [[60,171],[60,181]], 4, BRASS); seg(3.05, 0.05, [[140,171],[140,181]], 4, BRASS);
+
+function font(px) { return px + 'px draft, "Comic Sans MS", cursive'; }
+let stampT = -1;
+function paint(t) {
+  g.fillStyle = PAPER; g.fillRect(0, 0, 900, 1200);
+  g.lineWidth = 1;
+  for (let x = 0; x <= 900; x += 30) { g.strokeStyle = x % 150 ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.16)'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 1200); g.stroke(); }
+  for (let y = 0; y <= 1200; y += 30) { g.strokeStyle = y % 150 ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.16)'; g.beginPath(); g.moveTo(0, y); g.lineTo(900, y); g.stroke(); }
+  g.strokeStyle = 'rgba(255,255,255,.8)'; g.lineWidth = 4; g.strokeRect(28, 28, 844, 1144);
+  // KITHE PRESENTS, hand-lettered at the top
+  const a = Math.min(1, Math.max(0, (t - 0.7) / 0.4));
+  g.globalAlpha = a; g.fillStyle = WH; g.font = font(46); g.textAlign = 'center';
+  g.fillText(ES ? 'KITHE PRESENTA' : 'KITHE PRESENTS', 450, 120); g.globalAlpha = 1;
+  // the drawing: once the parts lift off (3.1 s) it stays as a faint plan under them
+  const ghost = t < 3.1 ? 1 : Math.max(0.25, 1 - (t - 3.1) / 0.6);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const s of segs) {
+    if (t < s[0]) continue;
+    const p = Math.min(1, (t - s[0]) / (s[1] - s[0]));
+    g.globalAlpha = ghost; g.strokeStyle = s[7]; g.lineWidth = s[6];
+    g.beginPath(); g.moveTo(LX(s[2]), LY(s[3])); g.lineTo(LX(s[2] + (s[4] - s[2]) * p), LY(s[3] + (s[5] - s[3]) * p)); g.stroke();
+  }
+  g.fillStyle = BRASS; g.font = font(54); g.textAlign = 'left';
+  if (t > 3.05) { g.globalAlpha = ghost * Math.min(1, (t - 3.05) / 0.2); g.fillText('9', LX(158), LY(112)); g.textAlign = 'center'; g.fillText('5', LX(100), LY(198)); }
+  g.globalAlpha = 1;
+  // the stamp: the title block slams down at 5.2 s
+  if (t >= 5.2) {
+    const k = Math.min(1, (t - 5.2) / 0.16), sc = 1.35 - 0.35 * k;
+    g.save(); g.translate(450, 1010); g.scale(sc, sc); g.rotate(-0.035); g.globalAlpha = 0.35 + 0.65 * k;
+    g.strokeStyle = WH; g.lineWidth = 6; g.strokeRect(-285, -86, 570, 172); g.beginPath(); g.moveTo(-285, 40); g.lineTo(285, 40); g.stroke();
+    g.fillStyle = WH; g.font = font(86); g.textAlign = 'center'; g.fillText('TINKERBOLT', 0, 18);
+    g.fillStyle = BRASS; g.font = font(32); g.fillText(ES ? 'ARMA · PRUEBA · AGUANTA' : 'BUILD · TEST · HOLD', 0, 78);
+    g.restore(); g.globalAlpha = 1;
+  }
+  tex.needsUpdate = true;
+}
+
+// steel parts: a 9-hole beam, a 5-hole beam, a bolt
+function beamTex(holes) {
+  const c = document.createElement('canvas'); c.width = holes * 64; c.height = 64; const x = c.getContext('2d');
+  const gr = x.createLinearGradient(0, 0, 0, 64); gr.addColorStop(0, '#e4e9f0'); gr.addColorStop(1, '#a9b3c1');
+  x.fillStyle = gr; x.fillRect(0, 0, c.width, 64);
+  for (let i = 0; i < holes; i++) { x.fillStyle = '#20304a'; x.beginPath(); x.arc(32 + i * 64, 32, 15, 0, 7); x.fill(); x.strokeStyle = '#ffffff'; x.lineWidth = 2; x.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.anisotropy = 4; return t;
+}
+const CELL = 0.26;
+function beam(holes) {
+  const side = new THREE.MeshStandardMaterial({ color: 0xb8c2cf, metalness: 0.35, roughness: 0.4 });
+  const top = new THREE.MeshStandardMaterial({ map: beamTex(holes), metalness: 0.35, roughness: 0.4 });
+  const m = new THREE.Mesh(new THREE.BoxGeometry(holes * CELL, 0.09, CELL), [side, side, top, side, side, side]);
+  m.castShadow = true; m.receiveShadow = true; return m;
+}
+const b9 = beam(9); b9.rotation.y = Math.PI / 2; scene.add(b9);
+const b5 = beam(5); scene.add(b5);
+const bolt = new THREE.Group();
+const brass = new THREE.MeshStandardMaterial({ color: 0xe8b65a, metalness: 0.55, roughness: 0.3 });
+const head = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.1, 6), brass); head.castShadow = true; bolt.add(head);
+const shank = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.34, 16), brass); shank.position.y = -0.22; bolt.add(shank);
+const slot = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.03, 0.05), new THREE.MeshStandardMaterial({ color: 0x5a3f12 })); slot.position.y = 0.065; bolt.add(slot);
+scene.add(bolt);
+// where they end up: a T on the plan, the bolt at the joint
+const JX = 0, JZ = -0.95, Y0 = 0.05;
+const end9 = new THREE.Vector3(JX, Y0, JZ + 4 * CELL), end5 = new THREE.Vector3(JX, Y0 + 0.09, JZ), endB = new THREE.Vector3(JX, Y0 + 0.09 + 0.11, JZ);
+
+const ease = (x) => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(1 - x, 3);
+const back = (x) => { x = Math.min(1, Math.max(0, x)); const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+function place(t) {
+  // the sheet unrolls from the top (0.15-1.0 s)
+  const u = ease((t - 0.15) / 0.85);
+  sheetPivot.scale.z = Math.max(0.002, u); sheet.position.z = SH / 2;
+  roll.position.set(0, 0.14 * (1 - u * 0.4), -SH / 2 + SH * u); roll.scale.set(1 - u * 0.4, 1, 1 - u * 0.4);
+  roll.visible = u < 0.995; roll.rotation.x = u * 14;
+  // the 9-hole beam rises off its drawing and lands (3.1-3.55 s)
+  const p9 = (t - 3.1) / 0.45;
+  b9.visible = p9 > 0;
+  if (b9.visible) { const e = back(p9); b9.position.set(end9.x - 1.6 * (1 - e), end9.y + Math.sin(Math.min(1, p9) * Math.PI) * 1.1, end9.z + 0.6 * (1 - e)); b9.rotation.set(0, Math.PI / 2 + (1 - e) * 0.9, (1 - e) * 0.6); }
+  const p5 = (t - 3.6) / 0.45;
+  b5.visible = p5 > 0;
+  if (b5.visible) { const e = back(p5); b5.position.set(end5.x + 1.7 * (1 - e), end5.y + Math.sin(Math.min(1, p5) * Math.PI) * 1.0, end5.z - 0.4 * (1 - e)); b5.rotation.set(0, -(1 - e) * 0.8, -(1 - e) * 0.5); }
+  // the bolt comes down spinning and ratchets in (4.1-4.95 s)
+  const pb = (t - 4.1) / 0.85;
+  bolt.visible = pb > 0;
+  if (bolt.visible) { const e = ease(Math.min(1, pb)); bolt.position.set(endB.x, endB.y + 1.6 * (1 - e), endB.z); bolt.rotation.y = e * Math.PI * 3; }
+  // the camera: high over the plan, easing down toward the model, a jolt at the stamp
+  const c = ease(t / 6.5);
+  const jolt = t > 5.2 && t < 5.5 ? Math.sin((t - 5.2) * 60) * 0.03 * (1 - (t - 5.2) / 0.3) : 0;
+  cam.position.set(Math.sin(c * 0.5) * 0.8, 8.4 - 1.3 * c + jolt, 4.2 - 0.4 * c);
+  cam.lookAt(0, 0, 0.75 - 0.2 * c);
+}
+
+// ---------------------------------------------------------------- run
+const END = CALM ? 1.3 : 7.4;
+let t0 = 0, played = 0, over = false;
+function finish(skipped) {
+  if (over) return; over = true;
+  if (skipped) K.skip();
+  document.getElementById('fade').style.opacity = 1;
+  K.stats(JSON.stringify({ skipped: !!skipped, at: +((performance.now() - t0) / 1000).toFixed(2) }));
+  setTimeout(() => K.done(), 320);
+}
+addEventListener('pointerdown', () => finish(true));
+function frame(now) {
+  if (over) return;
+  if (!t0) t0 = now;
+  let t = (now - t0) / 1000;
+  if (CALM) t = 6.6; // no motion: the finished plan for a moment
+  if (Q.get('t')) { t = +Q.get('t'); paint(t); place(t); r.render(scene, cam); return; } // preview one moment (checks only)
+  while (!MUTE && !CALM && played < SCORE.length && SCORE[played][0] <= t) { const s = SCORE[played++]; K.note(s[1], s[2], s[3]); }
+  paint(t); place(t); r.render(scene, cam);
+  if ((now - t0) / 1000 >= END) { finish(false); return; }
+  requestAnimationFrame(frame);
+}
+const ff = new FontFace('draft', 'url(draft.ttf)');
+let started = false;
+const go = () => { if (started) return; started = true; requestAnimationFrame(frame); };
+ff.load().then((f) => { document.fonts.add(f); go(); }).catch(go);
+setTimeout(go, 700);
+</script>
+</body></html>
